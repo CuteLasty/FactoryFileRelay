@@ -1,0 +1,49 @@
+using System.Text.Json;
+
+namespace FactoryFileRelay;
+
+internal sealed record PublicationIntent(string Scope, string DirectoryId, PublicationMember[] Members);
+
+internal sealed class PublicationJournal(WorkStore store, PublicationReconciler reconciler, string scope)
+{
+    // A caller may issue the initial rename only after this insert succeeds.
+    public bool TryPrepare(string taskId, string batch, string directoryId, IReadOnlyList<PublicationMember> members)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        var snapshot = members.ToArray();
+        PublicationReconciler.ValidateManifest(batch, directoryId, snapshot);
+        return store.TryBegin(Key(taskId, batch), JsonSerializer.Serialize(new PublicationIntent(scope, directoryId, snapshot)));
+    }
+
+    public async Task<PublicationObservation> RecoverAsync(string taskId, string batch, CancellationToken cancellationToken)
+    {
+        var key = Key(taskId, batch);
+        var record = store.Find(key) ?? throw new InvalidOperationException("Publication intent was not saved.");
+        PublicationIntent intent;
+        try
+        {
+            intent = JsonSerializer.Deserialize<PublicationIntent>(record.Intent) ?? throw new JsonException();
+            PublicationReconciler.ValidateManifest(batch, intent.DirectoryId, intent.Members);
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            throw new InvalidDataException("Saved publication intent is invalid.");
+        }
+        if (string.IsNullOrWhiteSpace(scope) || !string.Equals(scope, intent.Scope, StringComparison.Ordinal))
+            throw new InvalidOperationException("Publication scope differs from the saved intent.");
+
+        if (record.Status == WorkStatus.Completed)
+            return PublicationObservation.Published;
+        if (record.Status == WorkStatus.NeedsReview)
+            return PublicationObservation.NeedsReview;
+
+        var observation = await reconciler.ObserveAsync(batch, intent.DirectoryId, intent.Members, cancellationToken);
+        if (observation == PublicationObservation.Published && !store.TrySaveResult(key, WorkStatus.Completed))
+            throw new InvalidOperationException("Publication status changed during recovery.");
+
+        // Inconclusive snapshots and RC failures leave the intent pending for later read-only checks.
+        return observation;
+    }
+
+    private static WorkKey Key(string taskId, string batch) => new(WorkOperation.Publication, taskId, batch, "");
+}

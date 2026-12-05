@@ -78,6 +78,65 @@ public sealed class StateTests : IDisposable
         Assert.Equal("invalid database", File.ReadAllText(file));
     }
 
+    [Fact]
+    public async Task Publication_RecoversSavedManifestAfterLostResponseAndReopen()
+    {
+        var hash = new string('a', 64);
+        const string batch = "202612060001";
+        var relay = new PublicationRelay(batch, hash);
+        var reconciler = new PublicationReconciler(relay);
+
+        using (var initial = StateSession.TryOpen(directory.FullName)!)
+        {
+            var journal = new PublicationJournal(initial.Store, reconciler, "drive:relay/a");
+            Assert.True(journal.TryPrepare("Product-A", batch, "original-id", [new("photo.jpg", 42, hash)]));
+            Assert.False(journal.TryPrepare("product-a", batch, "different-id", [new("photo.jpg", 1, hash)]));
+        }
+
+        // The rename has taken effect while the application has no saved result.
+        using (var restarted = StateSession.TryOpen(directory.FullName)!)
+        {
+            var wrongScope = new PublicationJournal(restarted.Store, reconciler, "drive:relay/b");
+            await Assert.ThrowsAsync<InvalidOperationException>(() => wrongScope.RecoverAsync("product-a", batch, default));
+            Assert.Equal(0, relay.Reads);
+
+            var journal = new PublicationJournal(restarted.Store, reconciler, "drive:relay/a");
+            relay.FailRead = true;
+            await Assert.ThrowsAsync<RcException>(() => journal.RecoverAsync("product-a", batch, default));
+            Assert.Equal(WorkStatus.Pending, restarted.Store.Find(new(WorkOperation.Publication, "product-a", batch, ""))!.Status);
+            relay.FailRead = false;
+            Assert.Equal(PublicationObservation.Published, await journal.RecoverAsync("product-a", batch, default));
+        }
+
+        using var reopened = StateSession.TryOpen(directory.FullName)!;
+        var recovered = new PublicationJournal(reopened.Store, reconciler, "drive:relay/a");
+        var reads = relay.Reads;
+        Assert.Equal(PublicationObservation.Published, await recovered.RecoverAsync("Product-A", batch, default));
+        Assert.Equal(reads, relay.Reads);
+    }
+
+    private sealed class PublicationRelay(string batch, string hash) : IRelayFiles
+    {
+        public int Reads { get; private set; }
+        public bool FailRead { get; set; }
+
+        public Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken cancellationToken)
+        {
+            Reads++;
+            if (FailRead)
+                throw new RcException("operations/list", RcFailure.Unavailable);
+            IReadOnlyList<RcItem> items = recurse
+                ? [new("photo.jpg", 42, false, "file-id", new() { ["sha256"] = hash })]
+                : [new(batch + "_done", -1, true, "original-id", null)];
+            return Task.FromResult(items);
+        }
+
+        public Task<RcCapabilities> ProbeAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<RcItem?> StatAsync(string path, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task CopyAsync(string source, string destination, bool upload, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
     private static Process Start(string stateDirectory, params string[] extra)
     {
         var start = new ProcessStartInfo("dotnet")

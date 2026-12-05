@@ -2,7 +2,7 @@ using Microsoft.Data.Sqlite;
 
 namespace FactoryFileRelay;
 
-internal enum WorkOperation { Upload, Landing, Cleanup }
+internal enum WorkOperation { Upload, Landing, Cleanup, Publication }
 internal enum WorkStatus { Pending, Completed, NeedsReview, Skipped }
 
 internal sealed record WorkKey(WorkOperation Operation, string TaskId, string BatchId, string RelativePath);
@@ -94,7 +94,7 @@ internal sealed class WorkStore(SqliteConnection connection)
     {
         if (!Enum.IsDefined(key.Operation) || !TaskIdentity.IsValid(key.TaskId) ||
             (key.Operation == WorkOperation.Upload ? key.BatchId != "" : string.IsNullOrWhiteSpace(key.BatchId)) ||
-            string.IsNullOrWhiteSpace(key.RelativePath))
+            (key.Operation == WorkOperation.Publication ? key.RelativePath != "" : string.IsNullOrWhiteSpace(key.RelativePath)))
             throw new ArgumentException("Invalid work key.", nameof(key));
 
         var command = connection.CreateCommand();

@@ -184,7 +184,7 @@ internal sealed class RcloneRc : IRelayFiles, IDisposable
         ValidatePath(root[(colon + 1)..], allowEmpty: true);
     }
 
-    private static void ValidatePath(string path, bool allowEmpty = false)
+    internal static void ValidatePath(string path, bool allowEmpty = false)
     {
         if (allowEmpty && path.Length == 0)
             return;

@@ -12,11 +12,7 @@ internal sealed class PublicationReconciler(IRelayFiles relay)
     public async Task<PublicationObservation> ObserveAsync(string batch, string directoryId,
         IReadOnlyList<PublicationMember> members, CancellationToken cancellationToken)
     {
-        if (!Regex.IsMatch(batch, @"\A[0-9]+\z") || string.IsNullOrWhiteSpace(directoryId) ||
-            members.Count == 0 || members.Any(member => string.IsNullOrWhiteSpace(member.Path) ||
-                member.Size < 0 || !Regex.IsMatch(member.Sha256, @"\A[0-9a-fA-F]{64}\z")) ||
-            members.Select(member => member.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != members.Count)
-            throw new ArgumentException("Invalid publication manifest.");
+        ValidateManifest(batch, directoryId, members);
 
         var publishedName = batch + "_done";
         var roots = await relay.ListPublicationAsync("", false, cancellationToken);
@@ -41,6 +37,18 @@ internal sealed class PublicationReconciler(IRelayFiles relay)
         return OnlyExpectedDirectory(roots, publishedName, batch, directoryId)
             ? PublicationObservation.Published
             : PublicationObservation.NeedsReview;
+    }
+
+    internal static void ValidateManifest(string batch, string directoryId, IReadOnlyList<PublicationMember> members)
+    {
+        if (batch is null || !Regex.IsMatch(batch, @"\A[0-9]+\z") || string.IsNullOrWhiteSpace(directoryId) ||
+            members is not { Count: > 0 } || members.Any(member => member is null || string.IsNullOrWhiteSpace(member.Path) ||
+                member.Size < 0 || member.Sha256 is null || !Regex.IsMatch(member.Sha256, @"\A[0-9a-fA-F]{64}\z")) ||
+            members.Select(member => member.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != members.Count)
+            throw new ArgumentException("Invalid publication manifest.");
+
+        foreach (var member in members)
+            RcloneRc.ValidatePath(member.Path);
     }
 
     private static bool OnlyExpectedDirectory(IReadOnlyList<RcItem> entries, string expected, string other, string id)
