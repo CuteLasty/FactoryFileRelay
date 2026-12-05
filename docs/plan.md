@@ -62,6 +62,8 @@
 
 ## 5. 上傳批次與發布
 
+**狀態：離線批次規劃與重啟讀回已驗收。** 逐檔上傳、驗證與發布待接入。
+
 - **Goal**：工廠端可將已確認完整的整批檔案發布成 `<timestamp>_done`。
 - **Files expected to change**：`src/` Upload、批次狀態與來源處理模組，`tests/` 發布及恢復測試，`docs/progress.md`。
 - **Preconditions**：階段 2、3、4 的介面可用。接入真實 Drive 前須通過改名驗證並採納完整性契約。

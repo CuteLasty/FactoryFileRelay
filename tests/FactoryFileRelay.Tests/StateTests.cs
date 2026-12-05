@@ -115,6 +115,54 @@ public sealed class StateTests : IDisposable
         Assert.Equal(reads, relay.Reads);
     }
 
+    [Fact]
+    public void UploadBatch_RecoversOriginalMembershipAndReservesDistinctIds()
+    {
+        var root = directory.CreateSubdirectory("photos");
+        var nested = root.CreateSubdirectory("nested");
+        File.WriteAllText(Path.Combine(nested.FullName, "first.jpg"), "synthetic");
+        var task = new ScanTask { TaskId = "Product-A", SourceRoot = root.FullName, DriveFolder = "drive:relay/a" };
+        var clock = new BatchClock();
+        string batchId;
+        using (var initial = StateSession.TryOpen(directory.FullName)!)
+        {
+            var first = Assert.IsType<UploadBatchPlan>(new UploadBatchPlanner(initial.Store, clock).Plan(task));
+            batchId = first.BatchId;
+            Assert.Equal(new[] { "nested/first.jpg" }, first.Members);
+            Assert.Equal(batchId, initial.Store.Find(new(WorkOperation.Upload, task.TaskId, "", "nested/first.jpg"))!.Intent);
+        }
+
+        using var reopened = StateSession.TryOpen(directory.FullName)!;
+        task.TaskId = "product-a";
+        var planner = new UploadBatchPlanner(reopened.Store, clock);
+        Assert.Null(planner.Plan(task));
+        File.WriteAllText(Path.Combine(root.FullName, "new.jpg"), "synthetic");
+        var second = Assert.IsType<UploadBatchPlan>(planner.Plan(task));
+        Assert.NotEqual(batchId, second.BatchId);
+        Assert.Equal(new[] { "new.jpg" }, second.Members);
+        var batches = reopened.Store.PendingUploadBatches(task.TaskId);
+        Assert.Equal(new[] { batchId, second.BatchId }, batches.Select(batch => batch.BatchId));
+        Assert.Equal(new[] { "nested/first.jpg" }, reopened.Store.FindUploadBatch(task.TaskId, batchId)!.Members);
+        Assert.Equal(task.DriveFolder, batches[0].DriveFolder);
+        Assert.Equal(root.FullName, batches[0].SourceRoot);
+    }
+
+    [Fact]
+    public void UploadBatch_RollsBackPartialAssignmentsWhenPlanningFails()
+    {
+        using var state = StateSession.TryOpen(directory.FullName)!;
+        Assert.Throws<ArgumentException>(() => state.Store.PlanUploadBatch("task", "source", "drive:relay/a",
+            DateTimeOffset.UnixEpoch, ["eligible.jpg", ""]));
+        Assert.Null(state.Store.Find(new(WorkOperation.Upload, "task", "", "eligible.jpg")));
+        Assert.Empty(state.Store.PendingUploadBatches("task"));
+    }
+
+    private sealed class BatchClock : TimeProvider
+    {
+        private readonly DateTimeOffset now = DateTimeOffset.UtcNow.AddDays(1);
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
     private sealed class PublicationRelay(string batch, string hash) : IRelayFiles
     {
         public int Reads { get; private set; }

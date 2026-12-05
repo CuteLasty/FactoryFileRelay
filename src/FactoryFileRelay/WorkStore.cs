@@ -1,8 +1,9 @@
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
 namespace FactoryFileRelay;
 
-internal enum WorkOperation { Upload, Landing, Cleanup, Publication }
+internal enum WorkOperation { Upload, Landing, Cleanup, Publication, UploadBatch }
 internal enum WorkStatus { Pending, Completed, NeedsReview, Skipped }
 
 internal sealed record WorkKey(WorkOperation Operation, string TaskId, string BatchId, string RelativePath);
@@ -49,7 +50,9 @@ internal sealed class WorkStore(SqliteConnection connection)
 
     // For uploads, BatchId is empty and Intent carries the original batch assignment.
     // Landing intents carry the selected target information. Cleanup uses the same relay key.
-    public bool TryBegin(WorkKey key, string intent)
+    public bool TryBegin(WorkKey key, string intent) => TryBegin(key, intent, null);
+
+    private bool TryBegin(WorkKey key, string intent, SqliteTransaction? transaction)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(intent);
         using var command = ForKey(key, """
@@ -62,7 +65,75 @@ internal sealed class WorkStore(SqliteConnection connection)
             ON CONFLICT (operation, task_id, batch_id, relative_path) DO NOTHING
             """);
         command.Parameters.AddWithValue("$intent", intent);
+        command.Transaction = transaction;
         return command.ExecuteNonQuery() == 1;
+    }
+
+    public UploadBatchPlan? PlanUploadBatch(string taskId, string sourceRoot, string driveFolder,
+        DateTimeOffset timestamp, IReadOnlyList<string> paths)
+    {
+        using var transaction = connection.BeginTransaction();
+        string batchId;
+        WorkKey batchKey;
+        // Advance the timestamp by one tick when the clock repeats or moves backwards
+        // into an occupied batch ID. A reserved ID is never reused for this task.
+        do
+        {
+            batchId = timestamp.UtcDateTime.ToString("yyyyMMddHHmmssfffffff", System.Globalization.CultureInfo.InvariantCulture);
+            batchKey = new WorkKey(WorkOperation.UploadBatch, taskId, batchId, "");
+            if (Find(batchKey, transaction) is null &&
+                Find(new WorkKey(WorkOperation.Publication, taskId, batchId, ""), transaction) is null &&
+                !HasUploadAssignment(taskId, batchId, transaction))
+                break;
+            timestamp = timestamp.AddTicks(1);
+        } while (true);
+
+        var members = paths.Where(path =>
+            TryBegin(new WorkKey(WorkOperation.Upload, taskId, "", path), batchId, transaction)).ToArray();
+        if (members.Length == 0)
+            return null;
+
+        var plan = new UploadBatchPlan(batchId, sourceRoot, driveFolder, members);
+        if (!TryBegin(batchKey, JsonSerializer.Serialize(plan), transaction))
+            throw new InvalidOperationException("Upload batch ID was already reserved.");
+        transaction.Commit();
+        return plan;
+    }
+
+    public UploadBatchPlan? FindUploadBatch(string taskId, string batchId)
+    {
+        var record = Find(new WorkKey(WorkOperation.UploadBatch, taskId, batchId, ""));
+        return record is null ? null : ReadUploadBatch(record.Intent);
+    }
+
+    public IReadOnlyList<UploadBatchPlan> PendingUploadBatches(string taskId)
+    {
+        if (!TaskIdentity.IsValid(taskId))
+            throw new ArgumentException("Invalid task ID.", nameof(taskId));
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT intent FROM work WHERE operation = 'UploadBatch' AND task_id = $task AND status = 'Pending'
+            ORDER BY batch_id
+            """;
+        command.Parameters.AddWithValue("$task", taskId);
+        using var reader = command.ExecuteReader();
+        var batches = new List<UploadBatchPlan>();
+        while (reader.Read())
+            batches.Add(ReadUploadBatch(reader.GetString(0)));
+        return batches;
+    }
+
+    private static UploadBatchPlan ReadUploadBatch(string intent) => JsonSerializer.Deserialize<UploadBatchPlan>(intent)
+        ?? throw new InvalidDataException("Saved upload batch is invalid.");
+
+    private bool HasUploadAssignment(string taskId, string batchId, SqliteTransaction transaction)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT 1 FROM work WHERE operation = 'Upload' AND task_id = $task AND intent = $batch LIMIT 1";
+        command.Parameters.AddWithValue("$task", taskId);
+        command.Parameters.AddWithValue("$batch", batchId);
+        return command.ExecuteScalar() is not null;
     }
 
     public bool TrySaveResult(WorkKey key, WorkStatus result)
@@ -80,12 +151,15 @@ internal sealed class WorkStore(SqliteConnection connection)
         return command.ExecuteNonQuery() == 1;
     }
 
-    public WorkRecord? Find(WorkKey key)
+    public WorkRecord? Find(WorkKey key) => Find(key, null);
+
+    private WorkRecord? Find(WorkKey key, SqliteTransaction? transaction)
     {
         using var command = ForKey(key, """
             SELECT intent, status FROM work
             WHERE operation = $operation AND task_id = $task AND batch_id = $batch AND relative_path = $path
             """);
+        command.Transaction = transaction;
         using var reader = command.ExecuteReader();
         return reader.Read() ? new WorkRecord(key, reader.GetString(0), Enum.Parse<WorkStatus>(reader.GetString(1))) : null;
     }
@@ -94,7 +168,8 @@ internal sealed class WorkStore(SqliteConnection connection)
     {
         if (!Enum.IsDefined(key.Operation) || !TaskIdentity.IsValid(key.TaskId) ||
             (key.Operation == WorkOperation.Upload ? key.BatchId != "" : string.IsNullOrWhiteSpace(key.BatchId)) ||
-            (key.Operation == WorkOperation.Publication ? key.RelativePath != "" : string.IsNullOrWhiteSpace(key.RelativePath)))
+            (key.Operation is WorkOperation.Publication or WorkOperation.UploadBatch
+                ? key.RelativePath != "" : string.IsNullOrWhiteSpace(key.RelativePath)))
             throw new ArgumentException("Invalid work key.", nameof(key));
 
         var command = connection.CreateCommand();
