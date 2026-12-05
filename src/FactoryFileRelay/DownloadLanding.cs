@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace FactoryFileRelay;
 
-internal enum DownloadCollisionPolicy { Rename, Skip }
+internal enum DownloadCollisionPolicy { Rename, Skip, Overwrite }
 internal enum DownloadLandingStatus { Delivered, Skipped, StagingBlocked, NeedsReview }
 internal sealed record DownloadLandingResult(DownloadLandingStatus Status, string? FinalRelativePath = null,
     DownloadStagingStatus? StagingStatus = null);
@@ -31,6 +31,10 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
         }
 
         var rename = store.Find(renameKey);
+        var replaceKey = key with { Operation = WorkOperation.LandingReplace };
+        var replacement = store.Find(replaceKey);
+        if (rename is not null && replacement is not null)
+            throw new InvalidDataException("Conflicting finalization intents.");
         if (collision == DownloadCollisionPolicy.Skip && existing is null && rename is null)
         {
             var skipped = await TrySkipAsync(key, batch, candidate, skipIntent, token);
@@ -38,7 +42,7 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
                 return skipped;
         }
 
-        if (rename is null)
+        if (rename is null && replacement is null)
         {
             var staged = await new DownloadStaging(store, relay).StageAsync(taskId, batch, candidate, token);
             if (staged.Status != DownloadStagingStatus.Verified)
@@ -58,7 +62,11 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
         DownloadStaging.EnsureTemporaryParent(intent, create: false);
 
         var temporary = Path.Combine(root, intent.TemporaryLocation);
-        var final = rename?.Intent ?? (collision == DownloadCollisionPolicy.Skip ? intent.RequestedPath : ChooseName(root, intent.RequestedPath));
+        if (replacement is not null || (rename is null && collision == DownloadCollisionPolicy.Overwrite &&
+                Path.Exists(Path.Combine(root, intent.RequestedPath))))
+            return await new DownloadReplacement(store).ReplaceAsync(key, record.Status, intent, replacement, token);
+
+        var final = rename?.Intent ?? (collision == DownloadCollisionPolicy.Rename ? ChooseName(root, intent.RequestedPath) : intent.RequestedPath);
         DownloadBatchPlanner.ValidateDestinationPath(final);
         if (DownloadStaging.SiblingPath(intent.RequestedPath, final.Split('/')[^1]) != final ||
             string.Equals(final, intent.TemporaryLocation, StringComparison.OrdinalIgnoreCase))
@@ -142,7 +150,7 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
         }
     }
 
-    private static async Task<bool> MatchesAsync(string path, FileFingerprint expected, CancellationToken token)
+    internal static async Task<bool> MatchesAsync(string path, FileFingerprint expected, CancellationToken token)
     {
         if (!File.Exists(path) || (File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
             return false;

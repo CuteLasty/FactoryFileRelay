@@ -75,7 +75,7 @@
 
 ## 6. 下載、同名處理與中繼清理
 
-**狀態：唯讀批次發現、暫存下載、Rename、Skip 及中繼清理對帳已完成離線驗收。** 真實刪除轉接器與 Overwrite 待接入。
+**狀態：下載、Rename、Skip、Windows NTFS Overwrite 及中繼清理對帳已完成離線驗收。** 真實刪除轉接器與部署環境驗收待接入。
 
 - **Goal**：總公司端可驗證交付，或按 Skip 規則略過，然後逐檔清理。
 - **Files expected to change**：`src/` Download、同名策略及中繼清理模組，`tests/` 落地與清理測試，`docs/progress.md`。

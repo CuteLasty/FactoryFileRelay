@@ -490,6 +490,64 @@ public sealed class StateTests : IDisposable
         public Task CopyAsync(string source, string destination, bool upload, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
+    [WindowsOverwriteTheory]
+    [InlineData("replace")]
+    [InlineData("locked")]
+    [InlineData("replaced-before-record")]
+    public void DownloadOverwrite_PreservesOriginalAndReconcilesAfterRestart(string scenario)
+    {
+        var root = directory.CreateSubdirectory("overwrite");
+        var nested = root.CreateSubdirectory("nested");
+        var destination = Path.Combine(nested.FullName, "photo.jpg");
+        File.WriteAllText(destination, "existing");
+        var relay = new DownloadRelay(root.FullName, scenario);
+        var candidate = new DownloadCandidate("nested/photo.jpg", "file-id",
+            new FileFingerprint(3, "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"), IntegrityResult.Match);
+        var batch = new DownloadBatchPlan("123", "batch-id", [candidate]);
+        var key = new WorkKey(WorkOperation.Landing, "receive", batch.BatchId, candidate.RelativePath);
+        string backup;
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+        {
+            if (scenario == "replaced-before-record")
+            {
+                var staged = Stage(state.Store, relay, batch, candidate);
+                Assert.Equal(DownloadStagingStatus.Verified, staged.Status);
+                var hash = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(destination));
+                var replacement = new LandingReplaceIntent(candidate.RelativePath, $".ffr-{Guid.NewGuid():N}.bak",
+                    new FileFingerprint(8, Convert.ToHexString(hash)));
+                Assert.True(state.Store.TryBegin(key with { Operation = WorkOperation.LandingReplace },
+                    System.Text.Json.JsonSerializer.Serialize(replacement)));
+                File.Replace(staged.TemporaryPath!, destination, Path.Combine(nested.FullName, replacement.BackupName));
+            }
+            else if (scenario == "locked")
+            {
+                using var locked = File.Open(destination, FileMode.Open, FileAccess.Read, FileShare.Read);
+                Assert.Equal(DownloadLandingStatus.NeedsReview,
+                    Land(state.Store, relay, batch, candidate, DownloadCollisionPolicy.Overwrite).Status);
+                Assert.Equal("existing", File.ReadAllText(destination));
+            }
+            else
+            {
+                Assert.Equal(DownloadLandingStatus.Delivered,
+                    Land(state.Store, relay, batch, candidate, DownloadCollisionPolicy.Overwrite).Status);
+            }
+            var saved = state.Store.Find(key with { Operation = WorkOperation.LandingReplace });
+            Assert.NotNull(saved);
+            backup = Path.Combine(nested.FullName,
+                System.Text.Json.JsonSerializer.Deserialize<LandingReplaceIntent>(saved.Intent)!.BackupName);
+        }
+
+        using var reopened = StateSession.TryOpen(directory.FullName)!;
+        var result = Land(reopened.Store, relay, batch, candidate, DownloadCollisionPolicy.Overwrite);
+        Assert.Equal(scenario == "locked" ? DownloadLandingStatus.NeedsReview : DownloadLandingStatus.Delivered, result.Status);
+        Assert.Equal(1, relay.Copies);
+        Assert.Equal(scenario == "locked" ? "existing" : "abc", File.ReadAllText(destination));
+        if (scenario != "locked")
+            Assert.Equal("existing", File.ReadAllText(backup));
+        Assert.Equal(scenario != "locked",
+            reopened.Store.TryBegin(key with { Operation = WorkOperation.Cleanup }, "remote"));
+    }
+
     private static DownloadLandingResult Land(WorkStore store, IDownloadStagingRelay relay, DownloadBatchPlan batch,
         DownloadCandidate candidate, DownloadCollisionPolicy policy = DownloadCollisionPolicy.Rename) =>
         new DownloadLanding(store, relay).LandAsync("receive", batch, candidate, default, policy).GetAwaiter().GetResult();

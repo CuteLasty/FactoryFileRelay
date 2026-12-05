@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace FactoryFileRelay;
 
-internal enum WorkOperation { Upload, Landing, Cleanup, Publication, UploadBatch, UploadTransfer, LandingRename }
+internal enum WorkOperation { Upload, Landing, Cleanup, Publication, UploadBatch, UploadTransfer, LandingRename, LandingReplace }
 internal enum WorkStatus { Pending, Completed, NeedsReview, Skipped }
 
 internal sealed record WorkKey(WorkOperation Operation, string TaskId, string BatchId, string RelativePath);
