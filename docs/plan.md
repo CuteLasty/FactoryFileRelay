@@ -88,6 +88,8 @@
 
 ## 7. 持續運行、重試與日誌
 
+**狀態：接收端前景週期執行已離線驗收。** 上傳端排程、受控並行、持久化重試預算、Rolling Log 及 Service 待實作。
+
 - **Goal**：把兩端已驗證流程接入週期執行，完成受控並行、RC 自動恢復與 Rolling Log。
 - **Files expected to change**：`src/` Host、任務執行器及日誌轉接，`tests/` 排程、重試及日誌測試，`README.md`、`docs/progress.md`。
 - **Preconditions**：上下傳可各自離線驗證。啟用目標平台 Service 前須確認作業系統及服務身分。

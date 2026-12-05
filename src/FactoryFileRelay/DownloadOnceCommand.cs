@@ -40,7 +40,33 @@ internal static class DownloadOnceCommand
         }
     }
 
-    private static int RunConfiguration(string path, TextWriter output, TextWriter error)
+    public static int Watch(string[] args, TextWriter output, TextWriter error, TimeProvider clock)
+    {
+        if (args is not ["download-watch", var path])
+        {
+            error.WriteLine("Usage: FactoryFileRelay download-watch <config.yaml>");
+            return 2;
+        }
+
+        using var stop = new CancellationTokenSource();
+        ConsoleCancelEventHandler handler = (_, eventArgs) =>
+        {
+            eventArgs.Cancel = true;
+            stop.Cancel();
+        };
+        Console.CancelKeyPress += handler;
+        try
+        {
+            return RunConfiguration(path, output, error, clock, stop.Token);
+        }
+        finally
+        {
+            Console.CancelKeyPress -= handler;
+        }
+    }
+
+    private static int RunConfiguration(string path, TextWriter output, TextWriter error,
+        TimeProvider? watchClock = null, CancellationToken token = default)
     {
         try
         {
@@ -48,12 +74,25 @@ internal static class DownloadOnceCommand
             var endpoint = new Uri(config.RcEndpoint, UriKind.Absolute);
             var user = Environment.GetEnvironmentVariable("FFR_RC_USER") ?? "";
             var password = Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "";
-            return RunTasksWithState(config, output, error, (store, task) =>
+            return WithState(config.StateDirectory, error, store =>
             {
-                using var relay = new RcloneDownloadRelay(endpoint, user, password, task.DriveFolder, task.DestinationRoot);
-                return new DownloadCycle(store, relay).RunAsync(task.TaskId, task.CollisionPolicy, CancellationToken.None)
+                Task<int> Round(CancellationToken roundToken) => RunTasksAsync(config, output, async (task, taskToken) =>
+                {
+                    using var relay = new RcloneDownloadRelay(endpoint, user, password, task.DriveFolder, task.DestinationRoot);
+                    return await new DownloadCycle(store, relay).RunAsync(task.TaskId, task.CollisionPolicy, taskToken);
+                }, roundToken);
+
+                if (watchClock is null)
+                    return Round(token).GetAwaiter().GetResult();
+
+                ReceiveSchedule.RunAsync(TimeSpan.FromSeconds(config.PollSeconds), watchClock, Round, token)
                     .GetAwaiter().GetResult();
+                return 0;
             });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return 0;
         }
         catch (Exception ex) when (ex is ArgumentException or UriFormatException or IOException or InvalidDataException or
             UnauthorizedAccessException or NotSupportedException or SqliteException or InvalidOperationException or JsonException)
@@ -65,13 +104,20 @@ internal static class DownloadOnceCommand
 
     internal static int RunTasksWithState(ReceiveConfiguration config, TextWriter output, TextWriter error,
         Func<WorkStore, ReceiveTask, DownloadCycleResult> run) =>
-        WithState(config.StateDirectory, error, store =>
+        WithState(config.StateDirectory, error, store => RunTasksAsync(config, output,
+            (task, _) => Task.FromResult(run(store, task)), CancellationToken.None).GetAwaiter().GetResult());
+
+    internal static async Task<int> RunTasksAsync(ReceiveConfiguration config, TextWriter output,
+        Func<ReceiveTask, CancellationToken, Task<DownloadCycleResult>> run, CancellationToken token)
+    {
+        var exit = 0;
+        foreach (var task in config.Tasks)
         {
-            var exit = 0;
-            foreach (var task in config.Tasks)
-                exit = Math.Max(exit, WriteSummary(run(store, task), output, task.TaskId));
-            return exit;
-        });
+            token.ThrowIfCancellationRequested();
+            exit = Math.Max(exit, WriteSummary(await run(task, token), output, task.TaskId));
+        }
+        return exit;
+    }
 
     internal static int RunWithState(string stateDirectory, TextWriter output, TextWriter error,
         Func<WorkStore, DownloadCycleResult> run) =>
@@ -114,6 +160,7 @@ internal static class DownloadOnceCommand
         if (taskId is not null)
             summary["taskId"] = taskId;
         output.WriteLine(JsonSerializer.Serialize(summary));
+        output.Flush();
         return incomplete != 0 || result.DiscoveryFailure is not null ? 4 : 0;
     }
 

@@ -62,6 +62,12 @@ dotnet run --project src/FactoryFileRelay -- download-once http://127.0.0.1:5572
 dotnet run --project src/FactoryFileRelay -- download-once path/to/receive.yaml
 ```
 
+接收端也可在前景持續執行。第一輪立即開始，每輪結束後等待 YAML 的 `pollSeconds`（預設 60 秒），再開始下一輪。按 Ctrl+C 停止。
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- download-watch path/to/receive.yaml
+```
+
 - [專案需求與驗收](docs/requirements.md)
 - [傳輸任務需求](docs/components/transfer/requirements.md)
 - [執行與維運需求](docs/components/operations/requirements.md)
