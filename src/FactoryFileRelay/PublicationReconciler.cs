@@ -30,7 +30,8 @@ internal sealed class PublicationReconciler(IRelayFiles relay)
         }
 
         if (files.Count != members.Count || members.Any(member =>
-            !files.TryGetValue(member.Path, out var file) || file.Size != member.Size || !HashMatches(file, member)))
+            !files.TryGetValue(member.Path, out var file) ||
+            TransferIntegrity.Compare(new FileFingerprint(member.Size, member.Sha256), file.Size, file.Hashes) != IntegrityResult.Match))
             return PublicationObservation.NeedsReview;
 
         roots = await relay.ListPublicationAsync("", false, cancellationToken);
@@ -43,7 +44,7 @@ internal sealed class PublicationReconciler(IRelayFiles relay)
     {
         if (batch is null || !Regex.IsMatch(batch, @"\A[0-9]+\z") || string.IsNullOrWhiteSpace(directoryId) ||
             members is not { Count: > 0 } || members.Any(member => member is null || string.IsNullOrWhiteSpace(member.Path) ||
-                member.Size < 0 || member.Sha256 is null || !Regex.IsMatch(member.Sha256, @"\A[0-9a-fA-F]{64}\z")) ||
+                member.Size < 0 || !TransferIntegrity.IsSha256(member.Sha256)) ||
             members.Select(member => member.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != members.Count)
             throw new ArgumentException("Invalid publication manifest.");
 
@@ -58,9 +59,4 @@ internal sealed class PublicationReconciler(IRelayFiles relay)
         return relevant is [{ IsDir: true } directory] && directory.Path == expected && directory.ID == id;
     }
 
-    private static bool HashMatches(RcItem file, PublicationMember member)
-    {
-        var hashes = file.Hashes?.Where(hash => hash.Key.Equals("sha256", StringComparison.OrdinalIgnoreCase)).ToArray();
-        return hashes is [{ Value: var sha256 }] && string.Equals(sha256, member.Sha256, StringComparison.OrdinalIgnoreCase);
-    }
 }
