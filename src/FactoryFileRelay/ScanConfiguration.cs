@@ -11,19 +11,7 @@ internal sealed class ScanConfiguration
 
     public static ScanConfiguration Load(string path)
     {
-        ScanConfiguration? config;
-        try
-        {
-            using var reader = File.OpenText(path);
-            config = new DeserializerBuilder()
-                .WithNamingConvention(CamelCaseNamingConvention.Instance)
-                .WithDuplicateKeyChecking()
-                .Build().Deserialize<ScanConfiguration>(reader);
-        }
-        catch (YamlException ex)
-        {
-            throw new InvalidDataException($"Invalid YAML near line {ex.Start.Line}. Check field names and values.", ex);
-        }
+        var config = ProjectYaml.Load<ScanConfiguration>(path);
 
         if (config?.Tasks is not { Count: > 0 })
             throw new InvalidDataException("At least one task is required.");
@@ -63,7 +51,7 @@ internal sealed class ScanConfiguration
         return config;
     }
 
-    private static bool Overlaps(string left, string right, char separator, StringComparison comparison) =>
+    internal static bool Overlaps(string left, string right, char separator, StringComparison comparison) =>
         left.Equals(right, comparison) ||
         left.StartsWith(right.EndsWith(separator) ? right : right + separator, comparison) ||
         right.StartsWith(left.EndsWith(separator) ? left : left + separator, comparison);
@@ -97,6 +85,23 @@ internal sealed class ScanConfiguration
             return new Regex(expression.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant |
                 RegexOptions.Singleline | RegexOptions.NonBacktracking);
         }).ToArray();
+}
+
+internal static class ProjectYaml
+{
+    public static T? Load<T>(string path)
+    {
+        try
+        {
+            using var reader = File.OpenText(path);
+            return new DeserializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance)
+                .WithDuplicateKeyChecking().Build().Deserialize<T>(reader);
+        }
+        catch (YamlException ex)
+        {
+            throw new InvalidDataException($"Invalid YAML near line {ex.Start.Line}. Check field names and values.", ex);
+        }
+    }
 }
 
 internal static class TaskIdentity

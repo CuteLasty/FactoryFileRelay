@@ -1,0 +1,11 @@
+rcEndpoint: http://127.0.0.1:5572/
+stateDirectory: ./state
+tasks:
+  - taskId: receive-a
+    destinationRoot: ./incoming/product-a
+    driveFolder: drive:relay/product-a
+    collision: rename
+  - taskId: receive-b
+    destinationRoot: ./incoming/product-b
+    driveFolder: drive:relay/product-b
+    collision: skip

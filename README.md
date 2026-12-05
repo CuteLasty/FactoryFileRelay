@@ -54,6 +54,12 @@ dotnet run --project src/FactoryFileRelay -- download-once http://127.0.0.1:5572
 
 目的地與狀態目錄須預先建立且互不包含。保留同一個任務 ID 與狀態目錄以供後續執行。最後一個參數可為 `rename`（預設）、`skip` 或 `overwrite`。命令輸出 JSON 計數與失敗分類，並回報待清理數量。結束碼為 `0`（輪次完成）、`2`（設定或執行無法繼續）、`3`（工作鎖已持有）或 `4`（發現失敗或有檔案未完成）。中繼刪除由後續流程負責。
 
+多任務可使用 [接收設定範例](examples/receive.yaml)。設定內的相對路徑以 YAML 所在位置為準。各任務使用獨立的目的目錄與中繼資料夾，共用 RC 與狀態目錄。輸出每個任務一筆含 `taskId` 的 JSON 摘要。
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- download-once path/to/receive.yaml
+```
+
 - [專案需求與驗收](docs/requirements.md)
 - [傳輸任務需求](docs/components/transfer/requirements.md)
 - [執行與維運需求](docs/components/operations/requirements.md)

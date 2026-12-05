@@ -525,6 +525,70 @@ public sealed class StateTests : IDisposable
             directory.FullName, stateDirectory.FullName], TextWriter.Null, TextWriter.Null));
     }
 
+    [Fact]
+    public void ReceiveConfiguration_RunsIsolatedTasksWithOneLockAndSeparateSummaries()
+    {
+        var yaml = WriteReceiveYaml("receive-b", "incoming-b", "drive:relay/b", "skip");
+        var config = ReceiveConfiguration.Load(yaml);
+        Assert.Equal(directory.CreateSubdirectory("incoming-b").FullName, config.Tasks[1].DestinationRoot);
+        Assert.Equal(DownloadCollisionPolicy.Skip, config.Tasks[1].CollisionPolicy);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        WorkStore? shared = null;
+        var order = new List<string>();
+        Assert.Equal(4, DownloadOnceCommand.RunTasksWithState(config, output, error, (store, task) =>
+        {
+            shared ??= store;
+            Assert.Same(shared, store);
+            Assert.Null(StateSession.TryOpen(config.StateDirectory));
+            order.Add(task.TaskId);
+            return task.TaskId == "receive-a" ? new DownloadCycleResult([], [], DownloadCycleFailure.Remote) : new([], []);
+        }));
+        Assert.Equal(new[] { "receive-a", "receive-b" }, order);
+        Assert.Contains("\"taskId\":\"receive-a\"", output.ToString());
+        Assert.Contains("\"taskId\":\"receive-b\"", output.ToString());
+        Assert.DoesNotContain(directory.FullName, output.ToString());
+        Assert.Empty(error.ToString());
+        using var owner = StateSession.TryOpen(config.StateDirectory)!;
+        Assert.Equal(3, CliApplication.Run(["download-once", yaml], TextWriter.Null, error));
+    }
+
+    [Theory]
+    [InlineData("RECEIVE-A", "incoming-b", "drive:relay/b", "rename")]
+    [InlineData("receive-b", "incoming-a/nested", "drive:relay/b", "rename")]
+    [InlineData("receive-b", "state/nested", "drive:relay/b", "rename")]
+    [InlineData("receive-b", "incoming-b", "DRIVE:relay/a/nested", "rename")]
+    [InlineData("receive-b", "incoming-b", "drive:", "rename")]
+    [InlineData("receive-b", "incoming-b", "drive:relay/b", "invalid")]
+    public void ReceiveConfiguration_RejectsUnsafeSettingsBeforeOpeningSqlite(string id, string target, string remote, string collision)
+    {
+        var yaml = WriteReceiveYaml(id, target, remote, collision);
+        using var stderr = new StringWriter();
+        Assert.Equal(2, CliApplication.Run(["download-once", yaml], TextWriter.Null, stderr));
+        Assert.False(File.Exists(Path.Combine(directory.FullName, "state", "relay.sqlite")));
+    }
+
+    private string WriteReceiveYaml(string id, string destination, string remote, string collision)
+    {
+        directory.CreateSubdirectory("state");
+        directory.CreateSubdirectory("incoming-a");
+        directory.CreateSubdirectory(destination);
+        var path = Path.Combine(directory.FullName, "receive.yaml");
+        File.WriteAllText(path, $"""
+            rcEndpoint: http://127.0.0.1:5572/
+            stateDirectory: state
+            tasks:
+              - taskId: receive-a
+                destinationRoot: incoming-a
+                driveFolder: drive:relay/a
+              - taskId: {id}
+                destinationRoot: {destination}
+                driveFolder: "{remote}"
+                collision: {collision}
+            """);
+        return path;
+    }
+
     private static DownloadCycleResult RunCycle(WorkStore store, IDownloadStagingRelay relay) =>
         new DownloadCycle(store, relay).RunAsync("receive", DownloadCollisionPolicy.Rename, default).GetAwaiter().GetResult();
 

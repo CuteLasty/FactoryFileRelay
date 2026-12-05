@@ -1,0 +1,65 @@
+namespace FactoryFileRelay;
+
+internal sealed class ReceiveConfiguration
+{
+    public string RcEndpoint { get; set; } = "";
+    public string StateDirectory { get; set; } = "";
+    public List<ReceiveTask> Tasks { get; set; } = [];
+
+    public static ReceiveConfiguration Load(string path)
+    {
+        var config = ProjectYaml.Load<ReceiveConfiguration>(path);
+        if (config?.Tasks is not { Count: > 0 })
+            throw new InvalidDataException("At least one receive task is required.");
+        RcloneRc.ValidateEndpoint(new Uri(config.RcEndpoint, UriKind.Absolute));
+        var baseDirectory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        config.StateDirectory = ExistingDirectory(config.StateDirectory, baseDirectory);
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var local = new List<string> { config.StateDirectory };
+        var remote = new List<string>();
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        foreach (var task in config.Tasks)
+        {
+            if (task is null || !TaskIdentity.IsValid(task.TaskId) || !ids.Add(task.TaskId))
+                throw new InvalidDataException("Receive task IDs must be valid and unique.");
+            task.DestinationRoot = ExistingDirectory(task.DestinationRoot, baseDirectory);
+            if (local.Any(root => ScanConfiguration.Overlaps(root, task.DestinationRoot, Path.DirectorySeparatorChar, comparison)))
+                throw new InvalidDataException("Receive destination roots and the state directory must be disjoint.");
+            local.Add(task.DestinationRoot);
+
+            if (string.IsNullOrWhiteSpace(task.DriveFolder) || task.DriveFolder.EndsWith(':'))
+                throw new InvalidDataException("Receive tasks require a named remote with a dedicated folder.");
+            RcloneRc.ValidateRoot(task.DriveFolder);
+            if (remote.Any(root => ScanConfiguration.Overlaps(root, task.DriveFolder, '/', StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("Receive Drive folders must be disjoint.");
+            remote.Add(task.DriveFolder);
+            _ = task.CollisionPolicy;
+        }
+        return config;
+    }
+
+    private static string ExistingDirectory(string path, string baseDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            throw new InvalidDataException("Receive directory is required.");
+        var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path, baseDirectory));
+        DownloadStaging.VerifyLocalRoot(directory);
+        return directory;
+    }
+}
+
+internal sealed class ReceiveTask
+{
+    public string TaskId { get; set; } = "";
+    public string DestinationRoot { get; set; } = "";
+    public string DriveFolder { get; set; } = "";
+    public string Collision { get; set; } = "rename";
+
+    internal DownloadCollisionPolicy CollisionPolicy => Collision switch
+    {
+        "rename" => DownloadCollisionPolicy.Rename,
+        "skip" => DownloadCollisionPolicy.Skip,
+        "overwrite" => DownloadCollisionPolicy.Overwrite,
+        _ => throw new InvalidDataException("Unsupported receive collision policy."),
+    };
+}

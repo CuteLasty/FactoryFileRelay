@@ -38,11 +38,7 @@ internal sealed class RcloneRc : IRelayFiles, IDisposable
     public RcloneRc(Uri endpoint, string user, string password, string remoteRoot, string? localRoot = null,
         HttpMessageHandler? handler = null, TimeSpan? timeout = null)
     {
-        if (!endpoint.IsAbsoluteUri || endpoint.Scheme is not ("http" or "https") ||
-            !IPAddress.TryParse(endpoint.Host.Trim('[', ']'), out var address) ||
-            !IPAddress.IsLoopback(address) || endpoint.AbsolutePath != "/" ||
-            endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
-            throw new ArgumentException("RC endpoint must be a loopback IP URL without a path or credentials.");
+        ValidateEndpoint(endpoint);
         if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(password) || user.Contains(':'))
             throw new ArgumentException("RC requires Basic authentication credentials.");
         ValidateRoot(remoteRoot);
@@ -205,7 +201,16 @@ internal sealed class RcloneRc : IRelayFiles, IDisposable
             item.TryGetProperty("Hashes", out var hashes) ? hashes.Deserialize<Dictionary<string, string>>() : null);
     }
 
-    private static void ValidateRoot(string root)
+    internal static void ValidateEndpoint(Uri endpoint)
+    {
+        if (!endpoint.IsAbsoluteUri || endpoint.Scheme is not ("http" or "https") ||
+            !IPAddress.TryParse(endpoint.Host.Trim('[', ']'), out var address) ||
+            !IPAddress.IsLoopback(address) || endpoint.AbsolutePath != "/" ||
+            endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
+            throw new ArgumentException("RC endpoint must be a loopback IP URL without a path or credentials.");
+    }
+
+    internal static void ValidateRoot(string root)
     {
         var colon = root.IndexOf(':');
         if (colon <= 0 || !Regex.IsMatch(root[..colon], @"\A[A-Za-z0-9_-]+\z"))

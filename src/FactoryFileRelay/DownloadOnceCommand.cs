@@ -7,10 +7,13 @@ internal static class DownloadOnceCommand
 {
     public static int Run(string[] args, TextWriter output, TextWriter error)
     {
+        if (args.Length == 2)
+            return RunConfiguration(args[1], output, error);
+
         if (args.Length is not (6 or 7) || !TaskIdentity.IsValid(args[3]) ||
             (args.Length == 7 && args[6] is not ("rename" or "skip" or "overwrite")))
         {
-            error.WriteLine("Usage: FactoryFileRelay download-once <loopback-url> <remote:folder> <task-id> <destination-dir> <state-dir> [rename|skip|overwrite]");
+            error.WriteLine("Usage: FactoryFileRelay download-once <config.yaml> | download-once <loopback-url> <remote:folder> <task-id> <destination-dir> <state-dir> [rename|skip|overwrite]");
             return 2;
         }
 
@@ -37,8 +40,44 @@ internal static class DownloadOnceCommand
         }
     }
 
+    private static int RunConfiguration(string path, TextWriter output, TextWriter error)
+    {
+        try
+        {
+            var config = ReceiveConfiguration.Load(path);
+            var endpoint = new Uri(config.RcEndpoint, UriKind.Absolute);
+            var user = Environment.GetEnvironmentVariable("FFR_RC_USER") ?? "";
+            var password = Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "";
+            return RunTasksWithState(config, output, error, (store, task) =>
+            {
+                using var relay = new RcloneDownloadRelay(endpoint, user, password, task.DriveFolder, task.DestinationRoot);
+                return new DownloadCycle(store, relay).RunAsync(task.TaskId, task.CollisionPolicy, CancellationToken.None)
+                    .GetAwaiter().GetResult();
+            });
+        }
+        catch (Exception ex) when (ex is ArgumentException or UriFormatException or IOException or InvalidDataException or
+            UnauthorizedAccessException or NotSupportedException or SqliteException or InvalidOperationException or JsonException)
+        {
+            error.WriteLine($"Download configuration or cycle stopped ({ex.GetType().Name}).");
+            return 2;
+        }
+    }
+
+    internal static int RunTasksWithState(ReceiveConfiguration config, TextWriter output, TextWriter error,
+        Func<WorkStore, ReceiveTask, DownloadCycleResult> run) =>
+        WithState(config.StateDirectory, error, store =>
+        {
+            var exit = 0;
+            foreach (var task in config.Tasks)
+                exit = Math.Max(exit, WriteSummary(run(store, task), output, task.TaskId));
+            return exit;
+        });
+
     internal static int RunWithState(string stateDirectory, TextWriter output, TextWriter error,
-        Func<WorkStore, DownloadCycleResult> run)
+        Func<WorkStore, DownloadCycleResult> run) =>
+        WithState(stateDirectory, error, store => WriteSummary(run(store), output));
+
+    private static int WithState(string stateDirectory, TextWriter error, Func<WorkStore, int> run)
     {
         // Keep acquisition and release of the process mutex on this thread.
         using var state = StateSession.TryOpen(stateDirectory);
@@ -48,7 +87,11 @@ internal static class DownloadOnceCommand
             return 3;
         }
 
-        var result = run(state.Store);
+        return run(state.Store);
+    }
+
+    private static int WriteSummary(DownloadCycleResult result, TextWriter output, string? taskId = null)
+    {
         var delivered = result.Files.Count(file => file.Landing?.Status == DownloadLandingStatus.Delivered);
         var skipped = result.Files.Count(file => file.Landing?.Status == DownloadLandingStatus.Skipped);
         var incomplete = result.Files.Count - delivered - skipped;
@@ -56,13 +99,19 @@ internal static class DownloadOnceCommand
             .GroupBy(file => file.RemoteFailure?.ToString() ?? file.Failure?.ToString() ??
                 file.Landing?.StagingStatus?.ToString() ?? file.Landing?.Status.ToString() ?? "Unknown")
             .ToDictionary(group => group.Key, group => group.Count());
-        output.WriteLine(JsonSerializer.Serialize(new
+        var summary = new Dictionary<string, object?>
         {
-            delivered, skipped, incomplete, awaitingCleanup = result.AwaitingCleanup.Count,
-            discoveryFailure = result.DiscoveryFailure?.ToString(),
-            discoveryRemoteFailure = result.DiscoveryRemoteFailure?.ToString(),
-            reasons,
-        }));
+            ["delivered"] = delivered,
+            ["skipped"] = skipped,
+            ["incomplete"] = incomplete,
+            ["awaitingCleanup"] = result.AwaitingCleanup.Count,
+            ["discoveryFailure"] = result.DiscoveryFailure?.ToString(),
+            ["discoveryRemoteFailure"] = result.DiscoveryRemoteFailure?.ToString(),
+            ["reasons"] = reasons,
+        };
+        if (taskId is not null)
+            summary["taskId"] = taskId;
+        output.WriteLine(JsonSerializer.Serialize(summary));
         return incomplete != 0 || result.DiscoveryFailure is not null ? 4 : 0;
     }
 
