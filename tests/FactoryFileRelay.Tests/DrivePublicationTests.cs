@@ -156,6 +156,110 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
         }
     }
 
+    [IsolatedDriveFact]
+    public async Task MultipleReceiveTasksKeepMatchingNamesIsolatedAcrossReruns()
+    {
+        var root = Required("FFR_DRIVE_TEST_ROOT");
+        var endpoint = new Uri(Required("FFR_DRIVE_TEST_RC_URL"));
+        var user = Required("FFR_RC_USER");
+        var password = Required("FFR_RC_PASSWORD");
+        var container = "ffr-multi-" + Guid.NewGuid().ToString("N");
+        var scope = root + (root.EndsWith(':') ? "" : "/") + container;
+        const string batch = "123_done";
+        const string member = "nested/photo.bin";
+        using var validation = new RcloneRc(endpoint, user, password, root);
+        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+        {
+            BaseAddress = endpoint,
+            Timeout = TimeSpan.FromSeconds(60),
+        };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
+            Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{password}")));
+
+        var fixture = Directory.CreateTempSubdirectory("ffr-multi-");
+        output.WriteLine($"Isolated multi-receive directory: {container}");
+        try
+        {
+            fixture.CreateSubdirectory("state");
+            var tasks = new[] { ("receive-a", "alpha"), ("receive-b", "bravo") };
+            foreach (var (task, payload) in tasks)
+            {
+                fixture.CreateSubdirectory(task);
+                await File.WriteAllTextAsync(Path.Combine(fixture.FullName, "fixture.bin"), payload);
+                await Call("operations/copyfile", new
+                {
+                    srcFs = fixture.FullName, srcRemote = "fixture.bin", dstFs = root,
+                    dstRemote = $"{container}/{task}/{batch}/{member}",
+                });
+            }
+
+            var yamlPath = Path.Combine(fixture.FullName, "receive.yaml");
+            await File.WriteAllTextAsync(yamlPath, $"""
+                rcEndpoint: {endpoint.AbsoluteUri}
+                stateDirectory: state
+                tasks:
+                  - taskId: receive-a
+                    destinationRoot: receive-a
+                    driveFolder: {scope}/receive-a
+                  - taskId: receive-b
+                    destinationRoot: receive-b
+                    driveFolder: {scope}/receive-b
+                """);
+
+            VerifyRound(1, 0);
+            foreach (var (task, payload) in tasks)
+            {
+                var landed = Path.Combine(fixture.FullName, task, member);
+                Assert.Equal(payload, await File.ReadAllTextAsync(landed));
+                File.SetLastWriteTimeUtc(landed, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            }
+            VerifyRound(0, 1);
+            foreach (var (task, payload) in tasks)
+            {
+                var target = Path.Combine(fixture.FullName, task);
+                var landed = Assert.Single(Directory.GetFiles(target, "*", SearchOption.AllDirectories));
+                Assert.Equal(Path.GetFullPath(Path.Combine(target, member)), landed);
+                Assert.Equal(payload, await File.ReadAllTextAsync(landed));
+                Assert.Equal(2020, File.GetLastWriteTimeUtc(landed).Year);
+
+                await Call("operations/deletefile", new { fs = root, remote = $"{container}/{task}/{batch}/{member}" });
+                foreach (var folder in new[] { $"{container}/{task}/{batch}/nested", $"{container}/{task}/{batch}", $"{container}/{task}" })
+                    await Call("operations/rmdir", new { fs = root, remote = folder });
+            }
+            await Call("operations/rmdir", new { fs = root, remote = container });
+            Assert.DoesNotContain(await validation.ListPublicationAsync("", false, default), item => item.Path == container);
+
+            void VerifyRound(int delivered, int previouslyFinalized)
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                Assert.Equal(0, CliApplication.Run(["download-once", yamlPath], stdout, stderr));
+                Assert.Empty(stderr.ToString());
+                var lines = stdout.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+                Assert.Equal(tasks.Length, lines.Length);
+                for (var index = 0; index < lines.Length; index++)
+                {
+                    using var summary = System.Text.Json.JsonDocument.Parse(lines[index]);
+                    var result = summary.RootElement;
+                    Assert.Equal(tasks[index].Item1, result.GetProperty("taskId").GetString());
+                    Assert.Equal(delivered, result.GetProperty("delivered").GetInt32());
+                    Assert.Equal(previouslyFinalized, result.GetProperty("previouslyFinalized").GetInt32());
+                    Assert.Equal(1, result.GetProperty("awaitingCleanup").GetInt32());
+                }
+            }
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+
+        async Task Call(string operation, object arguments)
+        {
+            using var response = await http.PostAsJsonAsync(operation, arguments);
+            Assert.True(response.IsSuccessStatusCode, $"RC {operation} returned HTTP {(int)response.StatusCode}.");
+        }
+    }
+
     // The named mutex must be released by the thread that acquired it.
     private static PublicationObservation Recover(string directory, string root, string batch, PublicationReconciler reconciler)
     {

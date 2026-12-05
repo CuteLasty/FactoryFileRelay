@@ -75,7 +75,7 @@
 
 ## 6. 下載、同名處理與中繼清理
 
-**狀態：下載至本機的 RC 映射、Rename 及單輪 CLI 入口已通過隔離 Drive 驗收。** 多任務接收設定、Skip、Windows NTFS Overwrite 及中繼清理對帳已完成離線驗收，真實刪除轉接器與部署環境驗收待接入。
+**狀態：RC 下載、Rename、單輪 CLI 與多任務隔離及重跑已通過隔離 Drive 驗收。** Skip、Windows NTFS Overwrite 及中繼清理對帳已完成離線驗收，真實刪除轉接器與部署環境驗收待接入。
 
 - **Goal**：總公司端可驗證交付，或按 Skip 規則略過，然後逐檔清理。
 - **Files expected to change**：`src/` Download、同名策略及中繼清理模組，`tests/` 落地與清理測試，`docs/progress.md`。

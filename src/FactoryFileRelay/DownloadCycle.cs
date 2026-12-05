@@ -3,7 +3,7 @@ namespace FactoryFileRelay;
 internal enum DownloadCycleFailure { Remote, InvalidData, LocalIo, Unsupported }
 
 internal sealed record DownloadCycleFile(string BatchId, string RelativePath, DownloadLandingResult? Landing,
-    DownloadCycleFailure? Failure = null, RcFailure? RemoteFailure = null);
+    DownloadCycleFailure? Failure = null, RcFailure? RemoteFailure = null, bool PreviouslyFinalized = false);
 
 internal sealed record DownloadCycleResult(IReadOnlyList<DownloadCycleFile> Files,
     IReadOnlyList<RelayCleanupTarget> AwaitingCleanup, DownloadCycleFailure? DiscoveryFailure = null,
@@ -39,8 +39,12 @@ internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay
             token.ThrowIfCancellationRequested();
             try
             {
+                var previous = store.Find(new WorkKey(WorkOperation.Landing, taskId, batch.BatchId, file.RelativePath));
                 var result = await landing.LandAsync(taskId, batch, file, token, collision);
-                files.Add(new(batch.BatchId, file.RelativePath, result));
+                var previouslyFinalized = (previous?.Status, result.Status) is
+                    (WorkStatus.Completed, DownloadLandingStatus.Delivered) or
+                    (WorkStatus.Skipped, DownloadLandingStatus.Skipped);
+                files.Add(new(batch.BatchId, file.RelativePath, result, PreviouslyFinalized: previouslyFinalized));
             }
             catch (RcException ex)
             {

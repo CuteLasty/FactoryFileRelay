@@ -92,9 +92,10 @@ internal static class DownloadOnceCommand
 
     private static int WriteSummary(DownloadCycleResult result, TextWriter output, string? taskId = null)
     {
-        var delivered = result.Files.Count(file => file.Landing?.Status == DownloadLandingStatus.Delivered);
-        var skipped = result.Files.Count(file => file.Landing?.Status == DownloadLandingStatus.Skipped);
-        var incomplete = result.Files.Count - delivered - skipped;
+        var previouslyFinalized = result.Files.Count(file => file.PreviouslyFinalized);
+        var delivered = result.Files.Count(file => !file.PreviouslyFinalized && file.Landing?.Status == DownloadLandingStatus.Delivered);
+        var skipped = result.Files.Count(file => !file.PreviouslyFinalized && file.Landing?.Status == DownloadLandingStatus.Skipped);
+        var incomplete = result.Files.Count - delivered - skipped - previouslyFinalized;
         var reasons = result.Files.Where(file => file.Landing?.Status is not (DownloadLandingStatus.Delivered or DownloadLandingStatus.Skipped))
             .GroupBy(file => file.RemoteFailure?.ToString() ?? file.Failure?.ToString() ??
                 file.Landing?.StagingStatus?.ToString() ?? file.Landing?.Status.ToString() ?? "Unknown")
@@ -103,6 +104,7 @@ internal static class DownloadOnceCommand
         {
             ["delivered"] = delivered,
             ["skipped"] = skipped,
+            ["previouslyFinalized"] = previouslyFinalized,
             ["incomplete"] = incomplete,
             ["awaitingCleanup"] = result.AwaitingCleanup.Count,
             ["discoveryFailure"] = result.DiscoveryFailure?.ToString(),

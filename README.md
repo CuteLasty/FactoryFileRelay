@@ -56,6 +56,8 @@ dotnet run --project src/FactoryFileRelay -- download-once http://127.0.0.1:5572
 
 多任務可使用 [接收設定範例](examples/receive.yaml)。設定內的相對路徑以 YAML 所在位置為準。各任務使用獨立的目的目錄與中繼資料夾，共用 RC 與狀態目錄。輸出每個任務一筆含 `taskId` 的 JSON 摘要。
 
+摘要的 `delivered` 與 `skipped` 只計本輪新增結果。`previouslyFinalized` 計沿用的已交付或略過結果，`awaitingCleanup` 包含先前輪次仍待清理的項目。
+
 ```powershell
 dotnet run --project src/FactoryFileRelay -- download-once path/to/receive.yaml
 ```
