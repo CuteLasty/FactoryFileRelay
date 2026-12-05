@@ -13,6 +13,7 @@ internal interface IRelayFiles
     Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken cancellationToken);
     Task<RcItem?> StatAsync(string path, CancellationToken cancellationToken);
     Task CopyAsync(string source, string destination, bool upload, CancellationToken cancellationToken);
+    Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken cancellationToken);
 }
 
 internal sealed record RcCapabilities(bool DirMove, string[] Hashes);
@@ -74,11 +75,18 @@ internal sealed class RcloneRc : IRelayFiles, IDisposable
         }
     }
 
-    public async Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken cancellationToken) =>
+        ListCoreAsync(directory, true, false, cancellationToken);
+
+    public Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken cancellationToken) =>
+        ListCoreAsync(directory, recurse, recurse, cancellationToken);
+
+    private async Task<IReadOnlyList<RcItem>> ListCoreAsync(string directory, bool recurse, bool showHash,
+        CancellationToken cancellationToken)
     {
         ValidatePath(directory, allowEmpty: true);
         const string operation = "operations/list";
-        var body = await CallAsync(operation, new { fs = remoteRoot, remote = directory, opt = new { recurse = true } },
+        var body = await CallAsync(operation, new { fs = remoteRoot, remote = directory, opt = new { recurse, showHash } },
             false, cancellationToken);
         try
         {

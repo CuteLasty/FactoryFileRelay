@@ -1,6 +1,6 @@
 # FactoryFileRelay 首版實作計畫
 
-狀態：階段 1 至 3 已完成。階段 4 離線轉接器與能力探測已驗收，隔離 Drive 驗證待環境。依據 [AGENTS.md](../AGENTS.md)、[需求](requirements.md)、[架構](architecture.md)、[ADR 0001](adr/0001-local-state-and-restart-recovery.md) 與 [ADR 0002](adr/0002-drive-batch-directory-publication.md)。
+狀態：階段 1 至 3 已完成。階段 4 離線轉接器與隔離 Drive 正常操作已驗收。依據 [AGENTS.md](../AGENTS.md)、[需求](requirements.md)、[架構](architecture.md)、[ADR 0001](adr/0001-local-state-and-restart-recovery.md) 與 [ADR 0002](adr/0002-drive-batch-directory-publication.md)。
 
 ## 共同完成條件
 
@@ -49,7 +49,7 @@
 
 ## 4. RC 能力驗證與轉接器
 
-**狀態：離線子任務已完成。** 隔離驗證條件與測試結果見 [progress.md](progress.md)。
+**狀態：隔離 Drive 正常操作及離線對帳已驗收。** 真實 Drive 斷線注入與通用完整性契約仍為真實批次傳輸的前置條件。詳見 [progress.md](progress.md)。
 
 - **Goal**：驗證 RC 基礎操作、目錄改名及 Size／Hash 能力，讓傳輸流程依賴可測的介面。
 - **Files expected to change**：`src/` RC 轉接器，`tests/` 假 RC 與隔離整合測試，`docs/progress.md`，必要時依驗證結果更新架構或 ADR。

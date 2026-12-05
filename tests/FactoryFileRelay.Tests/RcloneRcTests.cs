@@ -129,6 +129,73 @@ public sealed class RcloneRcTests
         Assert.Throws<ArgumentException>(() => new RcloneRc(new Uri("http://192.0.2.1:5572/"), "user", "password", "drive:relay/a"));
     }
 
+    [Theory]
+    [InlineData("published", "Published", 3)]
+    [InlineData("original", "OriginalObserved", 1)]
+    [InlineData("neither", "NeedsReview", 1)]
+    [InlineData("both", "NeedsReview", 1)]
+    [InlineData("wrong-id", "NeedsReview", 1)]
+    [InlineData("wrong-hash", "NeedsReview", 2)]
+    [InlineData("no-hash", "NeedsReview", 2)]
+    [InlineData("extra-file", "NeedsReview", 2)]
+    [InlineData("changed", "NeedsReview", 3)]
+    [InlineData("duplicate", "InvalidResponse", 1)]
+    [InlineData("outage", "Unavailable", 1)]
+    public async Task ReconcileAfterMissingResponseUsesOnlyReads(string scenario, string expected, int count)
+    {
+        const string batch = "202612060001";
+        var done = batch + "_done";
+        var hash = new string('a', 64);
+        var calls = 0;
+        using var rc = Create(async (request, token) =>
+        {
+            calls++;
+            Assert.Equal("/operations/list", request.RequestUri!.AbsolutePath);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            var remote = body.RootElement.GetProperty("remote").GetString();
+            var options = body.RootElement.GetProperty("opt");
+            Assert.Equal(calls == 2 ? done : "", remote);
+            Assert.Equal(calls == 2, options.GetProperty("recurse").GetBoolean());
+            Assert.Equal(calls == 2, options.GetProperty("showHash").GetBoolean());
+            if (scenario == "outage")
+                throw new HttpRequestException();
+            if (calls == 2)
+            {
+                var first = new RcItem("nested/photo.jpg", 42, false, "file", scenario == "no-hash" ? null :
+                    new() { ["SHA256"] = scenario == "wrong-hash" ? new string('b', 64) : hash.ToUpperInvariant() });
+                return ListReply(scenario == "extra-file" ? [first, first with { Path = "extra.jpg" }] : [first]);
+            }
+
+            var published = new RcItem(done, -1, true, scenario == "wrong-id" || (scenario == "changed" && calls == 3)
+                ? "other-id" : "saved-id", null);
+            var original = published with { Path = batch };
+            return ListReply(scenario switch
+            {
+                "original" => [original],
+                "neither" => [],
+                "both" => [original, published],
+                "duplicate" => [published, published with { ID = "duplicate-id" }],
+                _ => [published],
+            });
+        });
+
+        var reconciler = new PublicationReconciler(rc);
+        Task<PublicationObservation> Observe() =>
+            reconciler.ObserveAsync(batch, "saved-id", [new("nested/photo.jpg", 42, hash)], default);
+        if (scenario is "duplicate" or "outage")
+        {
+            var error = await Assert.ThrowsAsync<RcException>(Observe);
+            Assert.Equal(expected, error.Failure.ToString());
+        }
+        else
+            Assert.Equal(expected, (await Observe()).ToString());
+
+        Assert.Equal(count, calls);
+    }
+
+    private static HttpResponseMessage ListReply(RcItem[] items) =>
+        Reply(JsonSerializer.Serialize(new { list = items }));
+
     private static RcloneRc Create(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send,
         TimeSpan? timeout = null) =>
         new(new Uri("http://127.0.0.1:5572/"), "user", "password", "drive:relay/a", "staging:photos", new Stub(send), timeout);
