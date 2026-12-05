@@ -1,6 +1,8 @@
 rcEndpoint: http://127.0.0.1:5572/
 stateDirectory: ./state
 pollSeconds: 60
+discoveryMaxAttempts: 5
+discoveryRetrySeconds: 60
 tasks:
   - taskId: receive-a
     destinationRoot: ./incoming/product-a

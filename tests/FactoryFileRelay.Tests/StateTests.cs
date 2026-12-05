@@ -589,6 +589,68 @@ public sealed class StateTests : IDisposable
         return path;
     }
 
+    [Fact]
+    public void DiscoveryRetryBudget_PersistsBackoffAndExhaustionAcrossReopen()
+    {
+        var root = directory.CreateSubdirectory("retry");
+        var relay = new CycleRelay(root.FullName) { FailDiscovery = true };
+        var time = new RetryClock();
+        var policy = new DiscoveryRetryPolicy(2, TimeSpan.FromSeconds(30));
+        using (var initial = StateSession.TryOpen(directory.FullName)!)
+            Assert.Equal(DownloadCycleFailure.Remote, RunBudgetedCycle(initial.Store, relay, policy, time).DiscoveryFailure);
+
+        using (var reopened = StateSession.TryOpen(directory.FullName)!)
+        {
+            Assert.Equal(DownloadCycleFailure.RetryWaiting, RunBudgetedCycle(reopened.Store, relay, policy, time).DiscoveryFailure);
+            Assert.Equal(1, relay.Lists);
+            time.Advance(TimeSpan.FromSeconds(30));
+            Assert.Equal(DownloadCycleFailure.Remote, RunBudgetedCycle(reopened.Store, relay, policy, time).DiscoveryFailure);
+        }
+
+        using var restarted = StateSession.TryOpen(directory.FullName)!;
+        time.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(DownloadCycleFailure.RetryExhausted, RunBudgetedCycle(restarted.Store, relay, policy, time).DiscoveryFailure);
+        Assert.Equal(2, relay.Lists);
+        Assert.Equal(0, relay.Copies);
+        Assert.Equal(DiscoveryRetryDecision.Attempt,
+            new DiscoveryRetryBudget(restarted.Store, policy, time, "receive", "drive:other").TryReserve());
+    }
+
+    [Fact]
+    public void DiscoveryRetryBudget_SuccessResetsReadBudgetWithoutRetryingCopies()
+    {
+        var root = directory.CreateSubdirectory("retry-reset");
+        var relay = new CycleRelay(root.FullName) { FailDiscovery = true };
+        var time = new RetryClock();
+        var policy = new DiscoveryRetryPolicy(2, TimeSpan.FromSeconds(5));
+        using var state = StateSession.TryOpen(directory.FullName)!;
+        Assert.Equal(DownloadCycleFailure.Remote, RunBudgetedCycle(state.Store, relay, policy, time).DiscoveryFailure);
+        time.Advance(policy.Delay);
+        relay.FailDiscovery = false;
+        var recovered = RunBudgetedCycle(state.Store, relay, policy, time);
+        Assert.Null(recovered.DiscoveryFailure);
+        Assert.Single(recovered.AwaitingCleanup);
+        Assert.Equal(2, relay.Copies);
+
+        relay.FailDiscovery = true;
+        var failedAgain = RunBudgetedCycle(state.Store, relay, policy, time);
+        Assert.Equal(DownloadCycleFailure.Remote, failedAgain.DiscoveryFailure);
+        Assert.Single(failedAgain.AwaitingCleanup);
+        Assert.Equal(2, relay.Copies);
+    }
+
+    private static DownloadCycleResult RunBudgetedCycle(WorkStore store, IDownloadStagingRelay relay,
+        DiscoveryRetryPolicy policy, TimeProvider time) =>
+        new DownloadCycle(store, relay, policy, time).RunAsync("receive", DownloadCollisionPolicy.Rename, default)
+            .GetAwaiter().GetResult();
+
+    private sealed class RetryClock : TimeProvider
+    {
+        private DateTimeOffset now = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => now;
+        public void Advance(TimeSpan duration) => now += duration;
+    }
+
     private static DownloadCycleResult RunCycle(WorkStore store, IDownloadStagingRelay relay) =>
         new DownloadCycle(store, relay).RunAsync("receive", DownloadCollisionPolicy.Rename, default).GetAwaiter().GetResult();
 
@@ -598,6 +660,7 @@ public sealed class StateTests : IDisposable
         public string LocalRoot => root;
         public bool FailDiscovery { get; set; }
         public int Copies { get; private set; }
+        public int Lists { get; private set; }
 
         public Task CopyAsync(string source, string destination, bool upload, CancellationToken token)
         {
@@ -611,6 +674,7 @@ public sealed class StateTests : IDisposable
 
         public Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken token)
         {
+            Lists++;
             if (FailDiscovery)
                 throw new RcException("operations/list", RcFailure.Unavailable);
             var hashes = new Dictionary<string, string>

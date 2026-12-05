@@ -1,6 +1,6 @@
 namespace FactoryFileRelay;
 
-internal enum DownloadCycleFailure { Remote, InvalidData, LocalIo, Unsupported }
+internal enum DownloadCycleFailure { Remote, InvalidData, LocalIo, Unsupported, RetryWaiting, RetryExhausted }
 
 internal sealed record DownloadCycleFile(string BatchId, string RelativePath, DownloadLandingResult? Landing,
     DownloadCycleFailure? Failure = null, RcFailure? RemoteFailure = null, bool PreviouslyFinalized = false);
@@ -9,7 +9,8 @@ internal sealed record DownloadCycleResult(IReadOnlyList<DownloadCycleFile> File
     IReadOnlyList<RelayCleanupTarget> AwaitingCleanup, DownloadCycleFailure? DiscoveryFailure = null,
     RcFailure? DiscoveryRemoteFailure = null);
 
-internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay)
+internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay,
+    DiscoveryRetryPolicy? discoveryRetry = null, TimeProvider? clock = null)
 {
     public async Task<DownloadCycleResult> RunAsync(string taskId, DownloadCollisionPolicy collision, CancellationToken token)
     {
@@ -18,6 +19,11 @@ internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay
             throw new ArgumentException("Invalid receive task, scope or collision policy.");
 
         IReadOnlyList<DownloadBatchPlan> batches;
+        var budget = discoveryRetry is null ? null : new DiscoveryRetryBudget(store, discoveryRetry,
+            clock ?? TimeProvider.System, taskId, relay.Scope);
+        if (budget?.TryReserve() is { } decision && decision != DiscoveryRetryDecision.Attempt)
+            return new([], PendingCleanup(taskId), decision == DiscoveryRetryDecision.Waiting
+                ? DownloadCycleFailure.RetryWaiting : DownloadCycleFailure.RetryExhausted);
         try
         {
             batches = await new DownloadBatchPlanner(relay).DiscoverAsync(token);
@@ -30,6 +36,7 @@ internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay
         {
             return new([], PendingCleanup(taskId), DownloadCycleFailure.InvalidData);
         }
+        budget?.Reset();
 
         var files = new List<DownloadCycleFile>();
         var landing = new DownloadLanding(store, relay);

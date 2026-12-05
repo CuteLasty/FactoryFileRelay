@@ -5,7 +5,12 @@ internal sealed class ReceiveConfiguration
     public string RcEndpoint { get; set; } = "";
     public string StateDirectory { get; set; } = "";
     public int PollSeconds { get; set; } = 60;
+    public int DiscoveryMaxAttempts { get; set; }
+    public int DiscoveryRetrySeconds { get; set; } = 60;
     public List<ReceiveTask> Tasks { get; set; } = [];
+
+    internal DiscoveryRetryPolicy? DiscoveryRetry => DiscoveryMaxAttempts == 0 ? null :
+        new(DiscoveryMaxAttempts, TimeSpan.FromSeconds(DiscoveryRetrySeconds));
 
     public static ReceiveConfiguration Load(string path)
     {
@@ -14,6 +19,8 @@ internal sealed class ReceiveConfiguration
             throw new InvalidDataException("At least one receive task is required.");
         if (config.PollSeconds is < 1 or > 86400)
             throw new InvalidDataException("pollSeconds must be between 1 and 86400.");
+        if (config.DiscoveryMaxAttempts is < 0 or > 1000 || config.DiscoveryRetrySeconds is < 1 or > 86400)
+            throw new InvalidDataException("Invalid discovery retry limits.");
         RcloneRc.ValidateEndpoint(new Uri(config.RcEndpoint, UriKind.Absolute));
         var baseDirectory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         config.StateDirectory = ExistingDirectory(config.StateDirectory, baseDirectory);

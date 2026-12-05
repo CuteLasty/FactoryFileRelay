@@ -110,7 +110,8 @@ internal static class DownloadOnceCommand
                 Task<int> Round(CancellationToken roundToken) => RunTasksAsync(config, output, async (task, taskToken) =>
                 {
                     using var relay = new RcloneDownloadRelay(endpoint, user, password, task.DriveFolder, task.DestinationRoot);
-                    return await new DownloadCycle(store, relay).RunAsync(task.TaskId, task.CollisionPolicy, taskToken);
+                    return await new DownloadCycle(store, relay, config.DiscoveryRetry, watchClock)
+                        .RunAsync(task.TaskId, task.CollisionPolicy, taskToken);
                 }, roundToken);
 
                 if (watchClock is null)

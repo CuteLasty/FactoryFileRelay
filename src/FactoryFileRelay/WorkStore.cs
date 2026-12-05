@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace FactoryFileRelay;
 
-internal enum WorkOperation { Upload, Landing, Cleanup, Publication, UploadBatch, UploadTransfer, LandingRename, LandingReplace }
+internal enum WorkOperation { Upload, Landing, Cleanup, Publication, UploadBatch, UploadTransfer, LandingRename, LandingReplace, DiscoveryRetry }
 internal enum WorkStatus { Pending, Completed, NeedsReview, Skipped }
 
 internal sealed record WorkKey(WorkOperation Operation, string TaskId, string BatchId, string RelativePath);
@@ -51,6 +51,19 @@ internal sealed class WorkStore(SqliteConnection connection)
     // For uploads, BatchId is empty and Intent carries the original batch assignment.
     // Landing intents carry the selected target information. Cleanup uses the same relay key.
     public bool TryBegin(WorkKey key, string intent) => TryBegin(key, intent, null);
+
+    public void SaveDiscoveryRetry(WorkKey key, DiscoveryRetryState state)
+    {
+        if (key.Operation != WorkOperation.DiscoveryRetry)
+            throw new ArgumentException("Expected a discovery retry key.", nameof(key));
+        using var command = ForKey(key, """
+            INSERT INTO work (operation, task_id, batch_id, relative_path, intent, status)
+            VALUES ($operation, $task, $batch, $path, $intent, 'Pending')
+            ON CONFLICT (operation, task_id, batch_id, relative_path) DO UPDATE SET intent = excluded.intent
+            """);
+        command.Parameters.AddWithValue("$intent", JsonSerializer.Serialize(state));
+        command.ExecuteNonQuery();
+    }
 
     public bool TryRecordLandingSkip(WorkKey key, string intent)
     {
