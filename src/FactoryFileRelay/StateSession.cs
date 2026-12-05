@@ -19,7 +19,7 @@ internal sealed class StateSession : IDisposable
 
     public WorkStore Store { get; }
 
-    public static StateSession? TryOpen(string directory, bool createIfMissing = true)
+    public static StateSession? TryOpen(string directory, bool createIfMissing = true, bool readOnly = false)
     {
         if (Interlocked.CompareExchange(ref activeSession, 1, 0) != 0)
             return null;
@@ -44,12 +44,13 @@ internal sealed class StateSession : IDisposable
 
             var file = Path.Combine(Path.GetFullPath(directory), "relay.sqlite");
             var initialize = !File.Exists(file);
-            if (initialize && !createIfMissing)
+            if (initialize && (!createIfMissing || readOnly))
                 throw new FileNotFoundException("Existing relay state is required.");
             connection = new SqliteConnection(new SqliteConnectionStringBuilder
             {
                 DataSource = file,
-                Mode = initialize ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite,
+                Mode = readOnly ? SqliteOpenMode.ReadOnly :
+                    initialize ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite,
                 Pooling = false,
             }.ToString());
             connection.Open();

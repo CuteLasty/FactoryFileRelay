@@ -930,6 +930,66 @@ public sealed class StateTests : IDisposable
         Assert.True(File.Exists(Path.Combine(nested.FullName, "second.jpg")));
     }
 
+    [Fact]
+    public void UploadStatus_ReportsPersistedPhasesWithoutChangingDatabaseOrExposingPaths()
+    {
+        var yaml = Path.Combine(directory.FullName, "scan.yaml");
+        File.WriteAllText(yaml, """
+            tasks:
+              - taskId: product
+                sourceRoot: private-source
+                driveFolder: drive:private-relay
+            """);
+        var task = Assert.Single(ScanConfiguration.Load(yaml).Tasks);
+        using (var initial = StateSession.TryOpen(directory.FullName)!)
+        {
+            var store = initial.Store;
+            var now = DateTimeOffset.UnixEpoch;
+            _ = store.PlanUploadBatch(task.TaskId, task.SourceRoot, task.DriveFolder, now, ["planned.jpg"]);
+            var transfer = store.PlanUploadBatch(task.TaskId, task.SourceRoot, task.DriveFolder, now, ["valid.jpg", "unknown.jpg"])!;
+            var valid = new WorkKey(WorkOperation.UploadTransfer, task.TaskId, transfer.BatchId, "valid.jpg");
+            Assert.True(store.TryBegin(valid, "private-fingerprint"));
+            Assert.True(store.TrySaveResult(valid, WorkStatus.Completed));
+            Assert.True(store.TryBegin(valid with { RelativePath = "unknown.jpg" }, "private-fingerprint"));
+            var prepared = store.PlanUploadBatch(task.TaskId, task.SourceRoot, task.DriveFolder, now, ["ready.jpg"])!;
+            Assert.True(store.TryBegin(new(WorkOperation.Publication, task.TaskId, prepared.BatchId, ""), "private-remote-id"));
+            _ = store.PlanUploadBatch(task.TaskId, task.SourceRoot, "drive:old-scope", now, ["changed.jpg"]);
+            _ = store.PlanUploadBatch("other", task.SourceRoot, task.DriveFolder, now, ["other.jpg"]);
+            Assert.Equal(3, CliApplication.Run(["upload-status", yaml, directory.FullName, task.TaskId], TextWriter.Null, TextWriter.Null));
+        }
+
+        var database = Path.Combine(directory.FullName, "relay.sqlite");
+        var before = File.ReadAllBytes(database);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(0, CliApplication.Run(["upload-status", yaml, directory.FullName, "PRODUCT"], output, error));
+        Assert.Empty(error.ToString());
+        Assert.Equal(before, File.ReadAllBytes(database));
+        Assert.DoesNotContain("private", output.ToString());
+        Assert.DoesNotContain(".jpg", output.ToString());
+        using var summary = System.Text.Json.JsonDocument.Parse(output.ToString());
+        var batches = summary.RootElement.GetProperty("batches").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "Planned", "TransferUnconfirmed", "PublicationUnconfirmed", "ScopeChanged" },
+            batches.Select(batch => batch.GetProperty("phase").GetString()));
+        Assert.Equal(1, batches[1].GetProperty("verified").GetInt32());
+        Assert.Equal(1, batches[1].GetProperty("unconfirmed").GetInt32());
+        Assert.Equal(0, batches[1].GetProperty("notStarted").GetInt32());
+    }
+
+    [Fact]
+    public void UploadStatus_DoesNotInitializeMissingDatabase()
+    {
+        var yaml = Path.Combine(directory.FullName, "scan.yaml");
+        File.WriteAllText(yaml, """
+            tasks:
+              - taskId: product
+                sourceRoot: photos
+                driveFolder: drive:relay/product
+            """);
+        Assert.Equal(2, CliApplication.Run(["upload-status", yaml, directory.FullName, "product"], TextWriter.Null, TextWriter.Null));
+        Assert.False(File.Exists(Path.Combine(directory.FullName, "relay.sqlite")));
+    }
+
     private static UploadCycleResult RunUploadCycle(WorkStore store, IUploadPublicationRelay relay, TimeProvider clock,
         ScanTask task) => new UploadCycle(store, relay, clock).RunAsync(task, default).GetAwaiter().GetResult();
 

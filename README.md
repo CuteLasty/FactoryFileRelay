@@ -14,6 +14,14 @@ dotnet test
 dotnet run --project src/FactoryFileRelay
 ```
 
+上傳批次卡住時，可在停止工作程序後，查指定任務的既有 SQLite 狀態：
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- upload-status path/to/scan.yaml path/to/state product-a
+```
+
+摘要提供批次 ID、階段及已驗證、未確認、未開始的成員數。若顯示 `PublicationUnconfirmed`，應先對帳再決定後續操作；`ScopeChanged` 表示目前設定與保存的批次範圍不同。此命令使用唯讀 SQLite 並共用工作鎖，沒有 RC 呼叫。
+
 將 [範例設定](examples/scan.yaml) 複製至你的設定目錄，調整各任務的來源與 Drive 目錄，再從儲存庫根目錄執行：
 
 ```powershell
