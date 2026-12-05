@@ -137,6 +137,34 @@ internal sealed class WorkStore(SqliteConnection connection)
         return batches;
     }
 
+    public IReadOnlyList<WorkRecord> LandingsAwaitingCleanup(string taskId)
+    {
+        if (!TaskIdentity.IsValid(taskId))
+            throw new ArgumentException("Invalid task ID.", nameof(taskId));
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT landing.batch_id, landing.relative_path, landing.intent, landing.status
+            FROM work AS landing
+            WHERE landing.operation = 'Landing' AND landing.task_id = $task
+                AND landing.status IN ('Completed', 'Skipped')
+                AND NOT EXISTS (
+                    SELECT 1 FROM work AS cleanup WHERE cleanup.operation = 'Cleanup' AND cleanup.task_id = landing.task_id
+                        AND cleanup.batch_id = landing.batch_id AND cleanup.relative_path = landing.relative_path
+                        AND cleanup.status = 'Completed'
+                )
+            ORDER BY landing.batch_id, landing.relative_path
+            """;
+        command.Parameters.AddWithValue("$task", taskId);
+        using var reader = command.ExecuteReader();
+        var records = new List<WorkRecord>();
+        while (reader.Read())
+        {
+            var key = new WorkKey(WorkOperation.Landing, taskId, reader.GetString(0), reader.GetString(1));
+            records.Add(new WorkRecord(key, reader.GetString(2), Enum.Parse<WorkStatus>(reader.GetString(3))));
+        }
+        return records;
+    }
+
     private static UploadBatchPlan ReadUploadBatch(string intent) => JsonSerializer.Deserialize<UploadBatchPlan>(intent)
         ?? throw new InvalidDataException("Saved upload batch is invalid.");
 

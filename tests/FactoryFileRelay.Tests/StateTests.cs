@@ -451,6 +451,93 @@ public sealed class StateTests : IDisposable
             reopened.Store.Find(cleanup)?.Status);
     }
 
+    [Fact]
+    public void DownloadCycle_ContinuesAfterOneFileFailsAndRecoversPendingCleanupWithoutDiscovery()
+    {
+        var root = directory.CreateSubdirectory("cycle");
+        var relay = new CycleRelay(root.FullName);
+        var failed = new WorkKey(WorkOperation.Landing, "receive", "123", "first.jpg");
+        var delivered = failed with { RelativePath = "second.jpg" };
+
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+        {
+            var result = RunCycle(state.Store, relay);
+            Assert.Null(result.DiscoveryFailure);
+            Assert.Collection(result.Files,
+                file =>
+                {
+                    Assert.Equal("first.jpg", file.RelativePath);
+                    Assert.Equal(DownloadCycleFailure.Remote, file.Failure);
+                    Assert.Equal(RcFailure.Unavailable, file.RemoteFailure);
+                },
+                file =>
+                {
+                    Assert.Equal("second.jpg", file.RelativePath);
+                    Assert.Equal(DownloadLandingStatus.Delivered, file.Landing!.Status);
+                });
+            Assert.Equal("second-id", Assert.Single(result.AwaitingCleanup).ObjectId);
+            Assert.Equal("abc", File.ReadAllText(Path.Combine(root.FullName, "second.jpg")));
+            Assert.False(File.Exists(Path.Combine(root.FullName, "first.jpg")));
+            Assert.Equal(WorkStatus.Pending, state.Store.Find(failed)!.Status);
+            Assert.Equal(2, relay.Copies);
+            Assert.Null(state.Store.Find(delivered with { Operation = WorkOperation.Cleanup }));
+        }
+
+        using var restarted = StateSession.TryOpen(directory.FullName)!;
+        relay.FailDiscovery = true;
+        var duringOutage = RunCycle(restarted.Store, relay);
+        Assert.Empty(duringOutage.Files);
+        Assert.Equal(DownloadCycleFailure.Remote, duringOutage.DiscoveryFailure);
+        Assert.Equal(RcFailure.Unavailable, duringOutage.DiscoveryRemoteFailure);
+        Assert.Equal("second-id", Assert.Single(duringOutage.AwaitingCleanup).ObjectId);
+        Assert.Equal(2, relay.Copies);
+
+        var cleanup = delivered with { Operation = WorkOperation.Cleanup };
+        Assert.True(restarted.Store.TryBegin(cleanup, System.Text.Json.JsonSerializer.Serialize(Assert.Single(duringOutage.AwaitingCleanup))));
+        Assert.Single(RunCycle(restarted.Store, relay).AwaitingCleanup);
+        Assert.True(restarted.Store.TrySaveResult(cleanup, WorkStatus.Completed));
+        Assert.Empty(RunCycle(restarted.Store, relay).AwaitingCleanup);
+    }
+
+    private static DownloadCycleResult RunCycle(WorkStore store, IDownloadStagingRelay relay) =>
+        new DownloadCycle(store, relay).RunAsync("receive", DownloadCollisionPolicy.Rename, default).GetAwaiter().GetResult();
+
+    private sealed class CycleRelay(string root) : IDownloadStagingRelay
+    {
+        public string Scope => "drive:relay/a";
+        public string LocalRoot => root;
+        public bool FailDiscovery { get; set; }
+        public int Copies { get; private set; }
+
+        public Task CopyAsync(string source, string destination, bool upload, CancellationToken token)
+        {
+            Assert.False(upload);
+            Copies++;
+            if (source.EndsWith("/first.jpg", StringComparison.Ordinal))
+                throw new RcException("operations/copyfile", RcFailure.Unavailable);
+            File.WriteAllText(Path.Combine(root, destination), "abc");
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken token)
+        {
+            if (FailDiscovery)
+                throw new RcException("operations/list", RcFailure.Unavailable);
+            var hashes = new Dictionary<string, string>
+            {
+                ["sha256"] = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+            };
+            IReadOnlyList<RcItem> entries = recurse
+                ? [new("first.jpg", 3, false, "first-id", hashes), new("second.jpg", 3, false, "second-id", hashes)]
+                : [new("123_done", 0, true, "batch-id", null)];
+            return Task.FromResult(entries);
+        }
+
+        public Task<RcCapabilities> ProbeAsync(CancellationToken token) => throw new NotSupportedException();
+        public Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken token) => throw new NotSupportedException();
+        public Task<RcItem?> StatAsync(string path, CancellationToken token) => throw new NotSupportedException();
+    }
+
     private static RelayCleanupStatus Clean(WorkStore store, IDownloadCleanupRelay relay, WorkKey landing) =>
         new DownloadRelayCleanup(store, relay).CleanAsync(landing.TaskId, landing.BatchId, landing.RelativePath, default)
             .GetAwaiter().GetResult();

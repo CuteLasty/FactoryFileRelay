@@ -97,7 +97,7 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRela
         return relevant is [{ IsDir: true } directory] && directory.Path == name && directory.ID == target.DirectoryId;
     }
 
-    private static RelayCleanupTarget ReadTarget(WorkRecord landing)
+    internal static RelayCleanupTarget ReadTarget(WorkRecord landing)
     {
         if (landing.Status == WorkStatus.Skipped &&
             JsonSerializer.Deserialize<LandingSkipIntent>(landing.Intent) is { } skipped)
