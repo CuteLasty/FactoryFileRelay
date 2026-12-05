@@ -65,6 +65,19 @@ internal sealed class WorkStore(SqliteConnection connection)
         command.ExecuteNonQuery();
     }
 
+    public bool ResetExistingDiscoveryRetry(WorkKey key)
+    {
+        if (key.Operation != WorkOperation.DiscoveryRetry)
+            throw new ArgumentException("Expected a discovery retry key.", nameof(key));
+        using var command = ForKey(key, """
+            UPDATE work SET intent = $reset
+            WHERE operation = $operation AND task_id = $task AND batch_id = $batch AND relative_path = $path
+                AND intent <> $reset
+            """);
+        command.Parameters.AddWithValue("$reset", JsonSerializer.Serialize(DiscoveryRetryState.Cleared));
+        return command.ExecuteNonQuery() == 1;
+    }
+
     public bool TryRecordLandingSkip(WorkKey key, string intent)
     {
         if (key.Operation != WorkOperation.Landing)

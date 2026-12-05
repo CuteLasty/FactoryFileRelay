@@ -34,6 +34,9 @@ public static class CliApplication
         if (args[0] == "download-watch")
             return DownloadOnceCommand.Watch(args, output, error, clock);
 
+        if (args[0] == "reset-discovery-retry")
+            return ResetDiscoveryRetryCommand.Run(args, output, error);
+
         if (args is not ["scan", var configPath])
         {
             error.WriteLine("Usage: FactoryFileRelay scan <config.yaml> | state-check <local-state-directory> [--hold] | rc-probe <loopback-url> <remote:folder> | download-once");

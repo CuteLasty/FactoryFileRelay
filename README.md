@@ -70,7 +70,13 @@ dotnet run --project src/FactoryFileRelay -- download-watch path/to/receive.yaml
 
 由其他程序監督時，可加上 `--stop-on-eof` 並重導標準輸入。監督程序保持輸入管線開啟，關閉管線即可要求正常停止。互動執行可繼續使用 Ctrl+C。
 
-接收 YAML 可用 `discoveryMaxAttempts` 設定連續批次發現的最大嘗試次數（預設 `0` 表示維持無上限），並以 `discoveryRetrySeconds` 設定最短嘗試間隔（預設 60 秒）。啟用後，重啟會保留計數與最早重試時間。成功發現才重置。耗盡時回報 `RetryExhausted`，排除故障後可調高上限並重啟以允許再試。
+接收 YAML 可用 `discoveryMaxAttempts` 設定連續批次發現的最大嘗試次數（預設 `0` 表示維持無上限），並以 `discoveryRetrySeconds` 設定最短嘗試間隔（預設 60 秒）。啟用後，重啟會保留計數與最早重試時間。成功發現會自動重設。耗盡時回報 `RetryExhausted`。
+
+排除故障並停止接收程序後，用原接收設定重設指定任務目前中繼範圍的唯讀預算。命令回報 `reset` 或 `unchanged`，並使用相同工作鎖與既有 SQLite。
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- reset-discovery-retry path/to/receive.yaml receive-a
+```
 
 - [專案需求與驗收](docs/requirements.md)
 - [傳輸任務需求](docs/components/transfer/requirements.md)

@@ -568,7 +568,7 @@ public sealed class StateTests : IDisposable
         Assert.False(File.Exists(Path.Combine(directory.FullName, "state", "relay.sqlite")));
     }
 
-    private string WriteReceiveYaml(string id, string destination, string remote, string collision)
+    private string WriteReceiveYaml(string id, string destination, string remote, string collision, int maxAttempts = 0)
     {
         directory.CreateSubdirectory("state");
         directory.CreateSubdirectory("incoming-a");
@@ -577,6 +577,7 @@ public sealed class StateTests : IDisposable
         File.WriteAllText(path, $"""
             rcEndpoint: http://127.0.0.1:5572/
             stateDirectory: state
+            discoveryMaxAttempts: {maxAttempts}
             tasks:
               - taskId: receive-a
                 destinationRoot: incoming-a
@@ -587,6 +588,55 @@ public sealed class StateTests : IDisposable
                 collision: {collision}
             """);
         return path;
+    }
+
+    [Fact]
+    public void ResetDiscoveryRetry_OnlyChangesTheSelectedTaskAndScope()
+    {
+        var yaml = WriteReceiveYaml("receive-b", "incoming-b", "drive:relay/b", "rename", maxAttempts: 1);
+        var stateDirectory = Path.Combine(directory.FullName, "state");
+        var policy = new DiscoveryRetryPolicy(1, TimeSpan.FromMinutes(1));
+        var clock = new RetryClock();
+        var landing = new WorkKey(WorkOperation.Landing, "receive-a", "123", "photo.jpg");
+        var transfer = landing with { Operation = WorkOperation.UploadTransfer };
+        var publication = landing with { Operation = WorkOperation.Publication, RelativePath = "" };
+        var cleanup = landing with { Operation = WorkOperation.Cleanup };
+        var writes = new[] { transfer, publication, cleanup };
+        using (var initial = StateSession.TryOpen(stateDirectory)!)
+        {
+            Assert.True(initial.Store.TryRecordLandingSkip(landing, "skip-intent"));
+            foreach (var key in writes)
+                Assert.True(initial.Store.TryBegin(key, "saved-intent"));
+            foreach (var pair in new[] { ("receive-a", "drive:relay/a"), ("receive-a", "drive:relay/old"), ("receive-b", "drive:relay/b") })
+                Assert.Equal(DiscoveryRetryDecision.Attempt, new DiscoveryRetryBudget(initial.Store, policy, clock, pair.Item1, pair.Item2).TryReserve());
+            Assert.Equal(3, CliApplication.Run(["reset-discovery-retry", yaml, "receive-a"], TextWriter.Null, TextWriter.Null));
+        }
+
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(0, CliApplication.Run(["reset-discovery-retry", yaml, "RECEIVE-A"], output, error));
+        Assert.Equal(0, CliApplication.Run(["reset-discovery-retry", yaml, "receive-a"], output, error));
+        Assert.Empty(error.ToString());
+        Assert.Contains("\"status\":\"reset\"", output.ToString());
+        Assert.Contains("\"status\":\"unchanged\"", output.ToString());
+        Assert.DoesNotContain("drive:relay", output.ToString());
+
+        using var reopened = StateSession.TryOpen(stateDirectory)!;
+        Assert.Equal(DiscoveryRetryDecision.Attempt, new DiscoveryRetryBudget(reopened.Store, policy, clock, "receive-a", "drive:relay/a").TryReserve());
+        Assert.Equal(DiscoveryRetryDecision.Exhausted, new DiscoveryRetryBudget(reopened.Store, policy, clock, "receive-a", "drive:relay/old").TryReserve());
+        Assert.Equal(DiscoveryRetryDecision.Exhausted, new DiscoveryRetryBudget(reopened.Store, policy, clock, "receive-b", "drive:relay/b").TryReserve());
+        Assert.Equal(WorkStatus.Skipped, reopened.Store.Find(landing)!.Status);
+        foreach (var key in writes)
+            Assert.Equal(new WorkRecord(key, "saved-intent", WorkStatus.Pending), reopened.Store.Find(key));
+    }
+
+    [Fact]
+    public void ResetDiscoveryRetry_DoesNotCreateStateOrAcceptUnknownTask()
+    {
+        var yaml = WriteReceiveYaml("receive-b", "incoming-b", "drive:relay/b", "rename", maxAttempts: 1);
+        Assert.Equal(2, CliApplication.Run(["reset-discovery-retry", yaml, "unknown"], TextWriter.Null, TextWriter.Null));
+        Assert.Equal(2, CliApplication.Run(["reset-discovery-retry", yaml, "receive-a"], TextWriter.Null, TextWriter.Null));
+        Assert.False(File.Exists(Path.Combine(directory.FullName, "state", "relay.sqlite")));
     }
 
     [Fact]
