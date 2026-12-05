@@ -409,6 +409,87 @@ public sealed class StateTests : IDisposable
             reopened.Store.TryBegin(key with { Operation = WorkOperation.Cleanup }, "remote"));
     }
 
+    [Theory]
+    [InlineData("pending", "AwaitingLanding", "AwaitingLanding", 0)]
+    [InlineData("delivered", "Completed", "Completed", 1)]
+    [InlineData("skipped", "Completed", "Completed", 1)]
+    [InlineData("lost-deleted", "NeedsReview", "Completed", 1)]
+    [InlineData("lost-present", "NeedsReview", "NeedsReview", 1)]
+    [InlineData("replaced", "NeedsReview", "NeedsReview", 0)]
+    [InlineData("moved", "NeedsReview", "NeedsReview", 0)]
+    [InlineData("replaced-after-delete", "NeedsReview", "NeedsReview", 1)]
+    [InlineData("wrong-batch", "NeedsReview", "NeedsReview", 0)]
+    public void RelayCleanup_UsesSavedIdentityAndDoesNotResendAfterRestart(string scenario, string first, string resumed, int deletes)
+    {
+        var landing = new WorkKey(WorkOperation.Landing, "receive", "123", "nested/photo.jpg");
+        var cleanup = landing with { Operation = WorkOperation.Cleanup };
+        var relay = new CleanupRelay(scenario);
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+        {
+            if (scenario == "skipped")
+            {
+                var skip = new LandingSkipIntent(relay.Scope, directory.FullName, "batch-id", "file-id", landing.RelativePath);
+                Assert.True(state.Store.TryRecordLandingSkip(landing, System.Text.Json.JsonSerializer.Serialize(skip)));
+            }
+            else
+            {
+                var intent = new LandingIntent(relay.Scope, directory.FullName, "batch-id", "file-id", landing.RelativePath,
+                    "unused.tmp", new(3, new string('a', 64)));
+                Assert.True(state.Store.TryBegin(landing, System.Text.Json.JsonSerializer.Serialize(intent)));
+                if (scenario != "pending")
+                    Assert.True(state.Store.TrySaveResult(landing, WorkStatus.Completed));
+            }
+            relay.BeforeDelete = () => Assert.Equal(WorkStatus.Pending, state.Store.Find(cleanup)!.Status);
+            Assert.Equal(first, Clean(state.Store, relay, landing).ToString());
+            Assert.Equal(deletes, relay.Deletes);
+        }
+
+        using var reopened = StateSession.TryOpen(directory.FullName)!;
+        Assert.Equal(resumed, Clean(reopened.Store, relay, landing).ToString());
+        Assert.Equal(deletes, relay.Deletes);
+        Assert.Equal(deletes == 0 ? (WorkStatus?)null : resumed == "Completed" ? WorkStatus.Completed : WorkStatus.Pending,
+            reopened.Store.Find(cleanup)?.Status);
+    }
+
+    private static RelayCleanupStatus Clean(WorkStore store, IDownloadCleanupRelay relay, WorkKey landing) =>
+        new DownloadRelayCleanup(store, relay).CleanAsync(landing.TaskId, landing.BatchId, landing.RelativePath, default)
+            .GetAwaiter().GetResult();
+
+    private sealed class CleanupRelay(string scenario) : IDownloadCleanupRelay
+    {
+        private RcItem? file = new(scenario == "moved" ? "nested/other.jpg" : "nested/photo.jpg",
+            3, false, scenario == "replaced" ? "other-id" : "file-id", null);
+        public string Scope => "drive:relay/a";
+        public int Deletes { get; private set; }
+        public Action? BeforeDelete { get; set; }
+
+        public Task DeleteFileAsync(RelayCleanupTarget target, CancellationToken token)
+        {
+            BeforeDelete?.Invoke();
+            Assert.Equal(new RelayCleanupTarget(Scope, "123", "batch-id", "nested/photo.jpg", "file-id"), target);
+            Deletes++;
+            if (scenario == "replaced-after-delete")
+                file = file! with { ID = "other-id" };
+            else if (scenario != "lost-present")
+                file = null;
+            if (scenario.StartsWith("lost-", StringComparison.Ordinal))
+                throw new RcException("delete", RcFailure.OutcomeUnknown);
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken cancellationToken)
+        {
+            IReadOnlyList<RcItem> entries = recurse ? file is null ? [] : [file] :
+                [new("123_done", 0, true, scenario == "wrong-batch" ? "other-batch" : "batch-id", null)];
+            return Task.FromResult(entries);
+        }
+
+        public Task<RcCapabilities> ProbeAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<RcItem?> StatAsync(string path, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task CopyAsync(string source, string destination, bool upload, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
     private static DownloadLandingResult Land(WorkStore store, IDownloadStagingRelay relay, DownloadBatchPlan batch,
         DownloadCandidate candidate, DownloadCollisionPolicy policy = DownloadCollisionPolicy.Rename) =>
         new DownloadLanding(store, relay).LandAsync("receive", batch, candidate, default, policy).GetAwaiter().GetResult();

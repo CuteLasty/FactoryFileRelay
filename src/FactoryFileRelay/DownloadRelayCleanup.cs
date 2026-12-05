@@ -1,0 +1,112 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace FactoryFileRelay;
+
+internal sealed record RelayCleanupTarget(string Scope, string BatchId, string DirectoryId, string RelativePath, string ObjectId);
+
+internal interface IDownloadCleanupRelay : IRelayFiles
+{
+    string Scope { get; }
+
+    // Implementations must target the saved object ID and reject changed scope or parent.
+    // A path-only delete is insufficient because the path can be reused.
+    Task DeleteFileAsync(RelayCleanupTarget target, CancellationToken token);
+}
+
+internal enum RelayCleanupStatus { Completed, AwaitingLanding, NeedsReview }
+
+internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRelay relay)
+{
+    public async Task<RelayCleanupStatus> CleanAsync(string taskId, string batchId, string relativePath, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!Regex.IsMatch(batchId, @"\A[0-9]+\z"))
+            throw new ArgumentException("Invalid cleanup batch ID.", nameof(batchId));
+        DownloadBatchPlanner.ValidateDestinationPath(relativePath);
+        var landingKey = new WorkKey(WorkOperation.Landing, taskId, batchId, relativePath);
+        var landing = store.Find(landingKey);
+        if (landing?.Status is not (WorkStatus.Completed or WorkStatus.Skipped))
+            return RelayCleanupStatus.AwaitingLanding;
+
+        var target = ReadTarget(landing);
+        if (string.IsNullOrWhiteSpace(target.Scope) || target.Scope != relay.Scope ||
+            string.IsNullOrWhiteSpace(target.DirectoryId) || string.IsNullOrWhiteSpace(target.ObjectId) ||
+            target.RelativePath != relativePath)
+            throw new InvalidOperationException("Cleanup scope or identity differs from the landing record.");
+
+        var key = landingKey with { Operation = WorkOperation.Cleanup };
+        var prior = store.Find(key);
+        if (prior is not null && JsonSerializer.Deserialize<RelayCleanupTarget>(prior.Intent) != target)
+            throw new InvalidDataException("Saved cleanup intent differs from the landing record.");
+        if (prior?.Status == WorkStatus.Completed)
+            return RelayCleanupStatus.Completed;
+        if (prior?.Status == WorkStatus.NeedsReview)
+            return RelayCleanupStatus.NeedsReview;
+
+        var observed = await ObserveAsync(target, token);
+        if (prior is null)
+        {
+            if (observed != TargetObservation.Present)
+                return RelayCleanupStatus.NeedsReview;
+            token.ThrowIfCancellationRequested();
+            if (!store.TryBegin(key, JsonSerializer.Serialize(target)))
+                throw new InvalidOperationException("Cleanup intent already exists.");
+            try
+            {
+                await relay.DeleteFileAsync(target, token);
+            }
+            catch (RcException ex) when (ex.Failure == RcFailure.OutcomeUnknown)
+            {
+                return RelayCleanupStatus.NeedsReview;
+            }
+            observed = await ObserveAsync(target, token);
+        }
+
+        if (observed != TargetObservation.Absent)
+            return RelayCleanupStatus.NeedsReview;
+        if (!store.TrySaveResult(key, WorkStatus.Completed))
+            throw new InvalidOperationException("Cleanup status changed during verification.");
+        return RelayCleanupStatus.Completed;
+    }
+
+    private async Task<TargetObservation> ObserveAsync(RelayCleanupTarget target, CancellationToken token)
+    {
+        var name = target.BatchId + "_done";
+        if (!IsSameBatch(await relay.ListPublicationAsync("", false, token), target, name))
+            return TargetObservation.Ambiguous;
+        var entries = await relay.ListPublicationAsync(name, true, token);
+        var matches = entries.Where(item => item.ID == target.ObjectId ||
+            item.Path.Equals(target.RelativePath, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (!IsSameBatch(await relay.ListPublicationAsync("", false, token), target, name))
+            return TargetObservation.Ambiguous;
+        return matches switch
+        {
+            [] => TargetObservation.Absent,
+            [{ IsDir: false } file] when file.ID == target.ObjectId && file.Path == target.RelativePath =>
+                TargetObservation.Present,
+            _ => TargetObservation.Ambiguous,
+        };
+    }
+
+    private static bool IsSameBatch(IReadOnlyList<RcItem> entries, RelayCleanupTarget target, string name)
+    {
+        var relevant = entries.Where(item => item.ID == target.DirectoryId ||
+            item.Path.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+            item.Path.Equals(target.BatchId, StringComparison.OrdinalIgnoreCase)).ToArray();
+        return relevant is [{ IsDir: true } directory] && directory.Path == name && directory.ID == target.DirectoryId;
+    }
+
+    private static RelayCleanupTarget ReadTarget(WorkRecord landing)
+    {
+        if (landing.Status == WorkStatus.Skipped &&
+            JsonSerializer.Deserialize<LandingSkipIntent>(landing.Intent) is { } skipped)
+            return new(skipped.Scope, landing.Key.BatchId, skipped.DirectoryId, skipped.RelativePath, skipped.ObjectId);
+        if (landing.Status == WorkStatus.Completed &&
+            JsonSerializer.Deserialize<LandingIntent>(landing.Intent) is { } delivered)
+            return new(delivered.Scope, landing.Key.BatchId, delivered.DirectoryId, delivered.RequestedPath, delivered.ObjectId);
+        throw new InvalidDataException("Saved landing result lacks a cleanup target.");
+    }
+
+    private enum TargetObservation { Present, Absent, Ambiguous }
+}
