@@ -13,7 +13,10 @@ internal enum DownloadStagingStatus { Verified, UnverifiableSource, RemoteChange
 
 internal sealed record DownloadStagingResult(DownloadStagingStatus Status, string? TemporaryPath = null);
 internal sealed record LandingIntent(string Scope, string LocalRoot, string DirectoryId, string ObjectId,
-    string RequestedPath, string TemporaryName, FileFingerprint Fingerprint);
+    string RequestedPath, string TemporaryName, FileFingerprint Fingerprint, string? TemporaryRelativePath = null)
+{
+    public string TemporaryLocation => TemporaryRelativePath ?? TemporaryName;
+}
 
 internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay relay)
 {
@@ -34,27 +37,29 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
         VerifyLocalRoot(root);
         var key = new WorkKey(WorkOperation.Landing, taskId, batch.BatchId, candidate.RelativePath);
         var existing = store.Find(key);
+        var temporaryName = $".ffr-{Guid.NewGuid():N}.tmp";
         var intent = new LandingIntent(relay.Scope, root, batch.DirectoryId, candidate.ObjectId, candidate.RelativePath,
-            $".ffr-{Guid.NewGuid():N}.tmp", fingerprint);
+            temporaryName, fingerprint, SiblingPath(candidate.RelativePath, temporaryName));
         if (existing is not null)
         {
             var saved = JsonSerializer.Deserialize<LandingIntent>(existing.Intent)
                 ?? throw new InvalidDataException("Saved landing intent is invalid.");
-            if ((saved with { TemporaryName = intent.TemporaryName }) != intent ||
-                !Regex.IsMatch(saved.TemporaryName, @"\A\.ffr-[0-9a-f]{32}\.tmp\z"))
+            if ((saved with { TemporaryName = intent.TemporaryName, TemporaryRelativePath = intent.TemporaryRelativePath }) != intent)
                 throw new InvalidOperationException("Saved landing intent no longer matches this candidate.");
+            ValidateTemporaryLocation(saved);
             if (existing.Status != WorkStatus.Pending)
                 return new(DownloadStagingStatus.AlreadyFinalized);
             intent = saved;
         }
 
-        var temporaryPath = Path.Combine(root, intent.TemporaryName);
+        var temporaryPath = Path.Combine(root, intent.TemporaryLocation);
         var planner = new DownloadBatchPlanner(relay);
         if (!await planner.VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token))
             return new(DownloadStagingStatus.RemoteChanged);
         VerifyLocalRoot(root);
         if (existing is null)
         {
+            EnsureTemporaryParent(intent, create: true);
             if (Path.Exists(temporaryPath))
                 throw new IOException("Reserved temporary name already exists.");
             token.ThrowIfCancellationRequested();
@@ -62,7 +67,7 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
                 throw new InvalidOperationException("Landing intent already exists.");
             try
             {
-                await relay.CopyAsync($"{batch.BatchId}_done/{candidate.RelativePath}", intent.TemporaryName, upload: false, token);
+                await relay.CopyAsync($"{batch.BatchId}_done/{candidate.RelativePath}", intent.TemporaryLocation, upload: false, token);
             }
             catch (RcException ex) when (ex.Failure == RcFailure.OutcomeUnknown)
             {
@@ -70,7 +75,7 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
             }
         }
 
-        VerifyLocalRoot(root);
+        EnsureTemporaryParent(intent, create: false);
         if (!File.Exists(temporaryPath))
             return new(DownloadStagingStatus.OutcomeUnknown);
         if ((File.GetAttributes(temporaryPath) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
@@ -82,6 +87,29 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
         if (!await planner.VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token))
             return new(DownloadStagingStatus.RemoteChanged);
         return new(DownloadStagingStatus.Verified, temporaryPath);
+    }
+
+    internal static string SiblingPath(string relative, string name) => relative[..(relative.LastIndexOf('/') + 1)] + name;
+
+    internal static void ValidateTemporaryLocation(LandingIntent intent)
+    {
+        if (!Regex.IsMatch(intent.TemporaryName, @"\A\.ffr-[0-9a-f]{32}\.tmp\z") ||
+            (intent.TemporaryRelativePath is not null &&
+             intent.TemporaryRelativePath != SiblingPath(intent.RequestedPath, intent.TemporaryName)))
+            throw new InvalidDataException("Saved temporary path is invalid.");
+    }
+
+    internal static void EnsureTemporaryParent(LandingIntent intent, bool create)
+    {
+        VerifyLocalRoot(intent.LocalRoot);
+        var parent = intent.LocalRoot;
+        foreach (var part in intent.TemporaryLocation.Split('/')[..^1])
+        {
+            parent = Path.Combine(parent, part);
+            if (create && !Path.Exists(parent))
+                Directory.CreateDirectory(parent);
+            VerifyLocalRoot(parent);
+        }
     }
 
     private static void VerifyLocalRoot(string root)

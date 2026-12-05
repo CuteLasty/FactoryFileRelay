@@ -311,6 +311,64 @@ public sealed class StateTests : IDisposable
         Assert.False(restarted.Store.TryBegin(key with { Operation = WorkOperation.Cleanup }, "remote object"));
     }
 
+    [Theory]
+    [InlineData("new", "Delivered", "nested/photo.jpg")]
+    [InlineData("collision", "Delivered", "nested/photo (1).jpg")]
+    [InlineData("moved-before-result", "Delivered", "nested/photo.jpg")]
+    [InlineData("occupied-after-intent", "NeedsReview", null)]
+    [InlineData("bad-hash", "StagingBlocked", null)]
+    public void DownloadLanding_PreservesExistingFilesAndRecoversSavedDestination(string scenario, string expected,
+        string? expectedPath)
+    {
+        var root = directory.CreateSubdirectory("landing");
+        var nested = root.CreateSubdirectory("nested");
+        var requested = Path.Combine(nested.FullName, "photo.jpg");
+        var relay = new DownloadRelay(root.FullName, scenario);
+        var candidate = new DownloadCandidate("nested/photo.jpg", "file-id",
+            new FileFingerprint(3, "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"), IntegrityResult.Match);
+        var batch = new DownloadBatchPlan("123", "batch-id", [candidate]);
+        var key = new WorkKey(WorkOperation.Landing, "receive", batch.BatchId, candidate.RelativePath);
+
+        if (scenario is "moved-before-result" or "occupied-after-intent")
+        {
+            using var initial = StateSession.TryOpen(directory.FullName)!;
+            var staged = Stage(initial.Store, relay, batch, candidate);
+            Assert.Equal(DownloadStagingStatus.Verified, staged.Status);
+            Assert.Equal(nested.FullName, Path.GetDirectoryName(staged.TemporaryPath));
+            Assert.True(initial.Store.TryBegin(key with { Operation = WorkOperation.LandingRename }, candidate.RelativePath));
+            if (scenario == "moved-before-result")
+                File.Move(staged.TemporaryPath!, requested);
+        }
+        if (scenario is "collision" or "occupied-after-intent")
+            File.WriteAllText(requested, "existing");
+
+        using var state = StateSession.TryOpen(directory.FullName)!;
+        var result = Land(state.Store, relay, batch, candidate);
+        Assert.Equal(expected, result.Status.ToString());
+        Assert.Equal(expectedPath, result.FinalRelativePath);
+        Assert.Equal(1, relay.Copies);
+        if (expectedPath is not null)
+        {
+            Assert.Equal("abc", File.ReadAllText(Path.Combine(root.FullName, expectedPath)));
+            Assert.Equal(WorkStatus.Completed, state.Store.Find(key)!.Status);
+            Assert.Equal(expectedPath, Land(state.Store, relay, batch, candidate).FinalRelativePath);
+            Assert.True(state.Store.TryBegin(key with { Operation = WorkOperation.Cleanup }, "remote"));
+        }
+        else
+        {
+            Assert.Equal(WorkStatus.Pending, state.Store.Find(key)!.Status);
+            Assert.False(state.Store.TryBegin(key with { Operation = WorkOperation.Cleanup }, "remote"));
+        }
+        if (scenario is "collision" or "occupied-after-intent")
+            Assert.Equal("existing", File.ReadAllText(requested));
+        if (scenario == "bad-hash")
+            Assert.False(File.Exists(requested));
+    }
+
+    private static DownloadLandingResult Land(WorkStore store, IDownloadStagingRelay relay, DownloadBatchPlan batch,
+        DownloadCandidate candidate) =>
+        new DownloadLanding(store, relay).LandAsync("receive", batch, candidate, default).GetAwaiter().GetResult();
+
     private static DownloadStagingResult Stage(WorkStore store, IDownloadStagingRelay relay, DownloadBatchPlan batch,
         DownloadCandidate candidate) =>
         new DownloadStaging(store, relay).StageAsync("receive", batch, candidate, default).GetAwaiter().GetResult();
