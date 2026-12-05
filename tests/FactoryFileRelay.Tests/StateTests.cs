@@ -229,6 +229,47 @@ public sealed class StateTests : IDisposable
         Assert.Equal("second", File.ReadAllText(second));
     }
 
+    [Theory]
+    [InlineData("unchanged", "Eligible")]
+    [InlineData("changed", "SourceChangedOrMissing")]
+    [InlineData("missing", "SourceChangedOrMissing")]
+    [InlineData("rename-pending", "AwaitingPublication")]
+    public void CleanupAssessment_RequiresPublicationAndUnchangedSource(string scenario, string expected)
+    {
+        var root = directory.CreateSubdirectory("cleanup-photos");
+        var path = Path.Combine(root.FullName, "photo.jpg");
+        File.WriteAllText(path, "original");
+        var task = new ScanTask { TaskId = "product", SourceRoot = root.FullName, DriveFolder = "drive:relay/a" };
+        string batchId;
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+        {
+            batchId = new UploadBatchPlanner(state.Store, new BatchClock()).Plan(task)!.BatchId;
+            var relay = new UploadRelay(root.FullName, scenario);
+            Assert.Equal(scenario == "rename-pending" ? BatchPublicationStatus.NeedsReview : BatchPublicationStatus.Published,
+                Publish(state.Store, relay, task, batchId).Status);
+        }
+
+        if (scenario == "changed")
+        {
+            var modified = File.GetLastWriteTimeUtc(path);
+            File.WriteAllText(path, "modified");
+            File.SetLastWriteTimeUtc(path, modified);
+        }
+        if (scenario == "missing")
+            File.Delete(path);
+
+        using var reopened = StateSession.TryOpen(directory.FullName)!;
+        var result = Assert.Single(AssessCleanup(reopened.Store, task, batchId));
+        Assert.Equal("photo.jpg", result.RelativePath);
+        Assert.Equal(expected, result.Status.ToString());
+        Assert.Equal(scenario != "missing", File.Exists(path));
+        task.DriveFolder = "drive:relay/other";
+        Assert.Throws<InvalidOperationException>(() => AssessCleanup(reopened.Store, task, batchId));
+    }
+
+    private static IReadOnlyList<SourceCleanupAssessment> AssessCleanup(WorkStore store, ScanTask task, string batchId) =>
+        new UploadSourceCleanupEligibility(store).AssessAsync(task, batchId, default).GetAwaiter().GetResult();
+
     private static BatchPublicationResult Publish(WorkStore store, IUploadPublicationRelay relay, ScanTask task, string batchId) =>
         new UploadBatchPublication(store, relay).PublishAsync(task, batchId, default).GetAwaiter().GetResult();
 

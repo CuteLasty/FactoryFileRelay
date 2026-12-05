@@ -57,8 +57,7 @@ internal sealed class UploadBatchTransfer(WorkStore store, IRelayFiles relay)
             }
             else
             {
-                var expected = JsonSerializer.Deserialize<SourceSnapshot>(previous.Intent)
-                    ?? throw new InvalidDataException("Saved upload fingerprint is invalid.");
+                var expected = ReadSavedSource(previous.Intent);
                 if (expected != current)
                     return Failed(UploadTransferStatus.SourceChanged);
             }
@@ -92,7 +91,10 @@ internal sealed class UploadBatchTransfer(WorkStore store, IRelayFiles relay)
 
     private static UploadTransferResult Failed(UploadTransferStatus status) => new(status, []);
 
-    private static async Task<SourceSnapshot?> ReadSourceAsync(string root, string relative, CancellationToken token)
+    internal static SourceSnapshot ReadSavedSource(string intent) =>
+        JsonSerializer.Deserialize<SourceSnapshot>(intent) ?? throw new InvalidDataException("Saved upload fingerprint is invalid.");
+
+    internal static async Task<SourceSnapshot?> ReadSourceAsync(string root, string relative, CancellationToken token)
     {
         RcloneRc.ValidatePath(relative);
         var path = Path.Combine(root, relative);
@@ -121,5 +123,5 @@ internal sealed class UploadBatchTransfer(WorkStore store, IRelayFiles relay)
         }
     }
 
-    private sealed record SourceSnapshot(FileFingerprint Fingerprint, DateTime Modified);
+    internal sealed record SourceSnapshot(FileFingerprint Fingerprint, DateTime Modified);
 }
