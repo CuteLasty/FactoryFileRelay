@@ -38,6 +38,12 @@ dotnet run --project src/FactoryFileRelay -- rc-probe http://127.0.0.1:5572/ dri
 
 成功時輸出後端宣告的 `DirMove` 與 `Hashes`。失敗時結束碼為 2。能力旗標仍需以實際目錄與測試檔確認。
 
+隔離 Drive 驗收須手動啟用。將 `FFR_DRIVE_TEST_ROOT` 指向核准的測試目錄，`FFR_DRIVE_TEST_RC_URL` 指向已驗證的 loopback RC，並提供相同的 RC 驗證環境變數。測試會建立、改名及清理一次性合成批次：
+
+```powershell
+dotnet test --filter FullyQualifiedName~DrivePublicationTests
+```
+
 - [專案需求與驗收](docs/requirements.md)
 - [傳輸任務需求](docs/components/transfer/requirements.md)
 - [執行與維運需求](docs/components/operations/requirements.md)

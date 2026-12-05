@@ -91,6 +91,16 @@ internal sealed class RcloneRc : IRelayFiles, IDisposable
         try
         {
             var items = body.GetProperty("list").EnumerateArray().Select(ParseItem).ToArray();
+            if (directory.Length != 0)
+            {
+                var prefix = directory + "/";
+                items = items.Select(item =>
+                {
+                    if (!item.Path.StartsWith(prefix, StringComparison.Ordinal))
+                        throw new JsonException();
+                    return item with { Path = item.Path[prefix.Length..] };
+                }).ToArray();
+            }
             if (items.Select(item => item.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != items.Length)
                 throw new JsonException();
             return items;

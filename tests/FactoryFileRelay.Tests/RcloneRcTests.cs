@@ -30,7 +30,7 @@ public sealed class RcloneRcTests
         using var rc = Create(async (request, token) =>
         {
             if (request.RequestUri!.AbsolutePath == "/operations/list")
-                return Reply("""{"list":[{"Path":"nested/a.jpg","Size":42,"IsDir":false}]}""");
+                return Reply("""{"list":[{"Path":"batch/nested/a.jpg","Size":42,"IsDir":false}]}""");
             var body = await request.Content!.ReadAsStringAsync(token);
             return Reply(body.Contains("missing") ? """{"item":null}""" :
                 """{"item":{"Path":"a.jpg","Size":42,"IsDir":false,"ID":"id","Hashes":{"MD5":"abc"}}}""");
@@ -161,9 +161,9 @@ public sealed class RcloneRcTests
                 throw new HttpRequestException();
             if (calls == 2)
             {
-                var first = new RcItem("nested/photo.jpg", 42, false, "file", scenario == "no-hash" ? null :
+                var first = new RcItem(done + "/nested/photo.jpg", 42, false, "file", scenario == "no-hash" ? null :
                     new() { ["SHA256"] = scenario == "wrong-hash" ? new string('b', 64) : hash.ToUpperInvariant() });
-                return ListReply(scenario == "extra-file" ? [first, first with { Path = "extra.jpg" }] : [first]);
+                return ListReply(scenario == "extra-file" ? [first, first with { Path = done + "/extra.jpg" }] : [first]);
             }
 
             var published = new RcItem(done, -1, true, scenario == "wrong-id" || (scenario == "changed" && calls == 3)
