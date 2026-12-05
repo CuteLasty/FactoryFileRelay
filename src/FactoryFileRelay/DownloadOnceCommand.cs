@@ -42,9 +42,15 @@ internal static class DownloadOnceCommand
 
     public static int Watch(string[] args, TextWriter output, TextWriter error, TimeProvider clock)
     {
-        if (args is not ["download-watch", var path])
+        if (args is not (["download-watch", _] or ["download-watch", _, "--stop-on-eof"]))
         {
-            error.WriteLine("Usage: FactoryFileRelay download-watch <config.yaml>");
+            error.WriteLine("Usage: FactoryFileRelay download-watch <config.yaml> [--stop-on-eof]");
+            return 2;
+        }
+        var stopOnEof = args.Length == 3;
+        if (stopOnEof && !Console.IsInputRedirected)
+        {
+            error.WriteLine("--stop-on-eof requires redirected standard input.");
             return 2;
         }
 
@@ -57,11 +63,36 @@ internal static class DownloadOnceCommand
         Console.CancelKeyPress += handler;
         try
         {
-            return RunConfiguration(path, output, error, clock, stop.Token);
+            if (stopOnEof)
+                _ = Task.Run(() => StopOnInputClose(stop));
+            return RunConfiguration(args[1], output, error, clock, stop.Token);
         }
         finally
         {
             Console.CancelKeyPress -= handler;
+        }
+    }
+
+    private static void StopOnInputClose(CancellationTokenSource stop)
+    {
+        using var input = Console.OpenStandardInput();
+        var buffer = new byte[256];
+        try
+        {
+            while (input.Read(buffer) != 0) { }
+        }
+        catch (IOException)
+        {
+            // A broken control pipe also ends the supervised worker.
+        }
+
+        try
+        {
+            stop.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The worker already exited through another stop path.
         }
     }
 

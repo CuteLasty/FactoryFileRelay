@@ -68,6 +68,8 @@ dotnet run --project src/FactoryFileRelay -- download-once path/to/receive.yaml
 dotnet run --project src/FactoryFileRelay -- download-watch path/to/receive.yaml
 ```
 
+由其他程序監督時，可加上 `--stop-on-eof` 並重導標準輸入。監督程序保持輸入管線開啟，關閉管線即可要求正常停止。互動執行可繼續使用 Ctrl+C。
+
 - [專案需求與驗收](docs/requirements.md)
 - [傳輸任務需求](docs/components/transfer/requirements.md)
 - [執行與維運需求](docs/components/operations/requirements.md)
