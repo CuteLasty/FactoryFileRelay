@@ -1,0 +1,190 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace FactoryFileRelay;
+
+internal interface IRelayFiles
+{
+    Task<RcCapabilities> ProbeAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken cancellationToken);
+    Task<RcItem?> StatAsync(string path, CancellationToken cancellationToken);
+    Task CopyAsync(string source, string destination, bool upload, CancellationToken cancellationToken);
+}
+
+internal sealed record RcCapabilities(bool DirMove, string[] Hashes);
+internal sealed record RcItem(string Path, long Size, bool IsDir, string? ID, Dictionary<string, string>? Hashes);
+
+internal enum RcFailure { Rejected, Unavailable, InvalidResponse, OutcomeUnknown }
+
+internal sealed class RcException(string operation, RcFailure failure, HttpStatusCode? status = null)
+    : IOException($"RC {operation}: {failure}{(status is null ? "" : $" (HTTP {(int)status})")}.")
+{
+    public RcFailure Failure { get; } = failure;
+}
+
+internal sealed class RcloneRc : IRelayFiles, IDisposable
+{
+    private readonly HttpClient client;
+    private readonly Uri endpoint;
+    private readonly AuthenticationHeaderValue authorization;
+    private readonly string remoteRoot;
+    private readonly string? localRoot;
+
+    public RcloneRc(Uri endpoint, string user, string password, string remoteRoot, string? localRoot = null,
+        HttpMessageHandler? handler = null, TimeSpan? timeout = null)
+    {
+        if (!endpoint.IsAbsoluteUri || endpoint.Scheme is not ("http" or "https") ||
+            !IPAddress.TryParse(endpoint.Host.Trim('[', ']'), out var address) ||
+            !IPAddress.IsLoopback(address) || endpoint.AbsolutePath != "/" ||
+            endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
+            throw new ArgumentException("RC endpoint must be a loopback IP URL without a path or credentials.");
+        if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(password) || user.Contains(':'))
+            throw new ArgumentException("RC requires Basic authentication credentials.");
+        ValidateRoot(remoteRoot);
+        if (localRoot is not null)
+            ValidateRoot(localRoot);
+        this.endpoint = endpoint;
+        this.remoteRoot = remoteRoot;
+        this.localRoot = localRoot;
+        authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{password}")));
+        client = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+        {
+            Timeout = timeout ?? TimeSpan.FromSeconds(30),
+        };
+    }
+
+    public async Task<RcCapabilities> ProbeAsync(CancellationToken cancellationToken)
+    {
+        const string operation = "operations/fsinfo";
+        var body = await CallAsync(operation, new { fs = remoteRoot }, false, cancellationToken);
+        try
+        {
+            var hashes = body.GetProperty("Hashes").Deserialize<string[]>() ?? throw new JsonException();
+            if (hashes.Any(string.IsNullOrWhiteSpace))
+                throw new JsonException();
+            return new RcCapabilities(body.GetProperty("Features").GetProperty("DirMove").GetBoolean(), hashes);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            throw new RcException(operation, RcFailure.InvalidResponse);
+        }
+    }
+
+    public async Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken cancellationToken)
+    {
+        ValidatePath(directory, allowEmpty: true);
+        const string operation = "operations/list";
+        var body = await CallAsync(operation, new { fs = remoteRoot, remote = directory, opt = new { recurse = true } },
+            false, cancellationToken);
+        try
+        {
+            var items = body.GetProperty("list").EnumerateArray().Select(ParseItem).ToArray();
+            if (items.Select(item => item.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != items.Length)
+                throw new JsonException();
+            return items;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException)
+        {
+            throw new RcException(operation, RcFailure.InvalidResponse);
+        }
+    }
+
+    public async Task<RcItem?> StatAsync(string path, CancellationToken cancellationToken)
+    {
+        ValidatePath(path);
+        const string operation = "operations/stat";
+        var body = await CallAsync(operation, new { fs = remoteRoot, remote = path, opt = new { showHash = true } },
+            false, cancellationToken);
+        try
+        {
+            var item = body.GetProperty("item");
+            return item.ValueKind == JsonValueKind.Null ? null : ParseItem(item);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException)
+        {
+            throw new RcException(operation, RcFailure.InvalidResponse);
+        }
+    }
+
+    public async Task CopyAsync(string source, string destination, bool upload, CancellationToken cancellationToken)
+    {
+        ValidatePath(source);
+        ValidatePath(destination);
+        if (localRoot is null)
+            throw new InvalidOperationException("Copy requires a configured local rclone root.");
+        await CallAsync("operations/copyfile", new
+        {
+            srcFs = upload ? localRoot : remoteRoot,
+            srcRemote = source,
+            dstFs = upload ? remoteRoot : localRoot,
+            dstRemote = destination,
+        }, true, cancellationToken);
+    }
+
+    private async Task<JsonElement> CallAsync(string operation, object payload, bool writes, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(endpoint, operation));
+        request.Headers.Authorization = authorization;
+        request.Content = JsonContent.Create(payload);
+        try
+        {
+            using var response = await client.SendAsync(request, token);
+            if (response.StatusCode != HttpStatusCode.OK)
+            {
+                var rejected = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                    or HttpStatusCode.NotFound;
+                throw new RcException(operation, rejected ? RcFailure.Rejected
+                    : writes ? RcFailure.OutcomeUnknown
+                    : (int)response.StatusCode >= 500 ? RcFailure.Unavailable : RcFailure.Rejected, response.StatusCode);
+            }
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+            if (body.RootElement.ValueKind != JsonValueKind.Object || body.RootElement.TryGetProperty("error", out _) ||
+                (writes && body.RootElement.EnumerateObject().Any()))
+                throw new JsonException();
+            return body.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            throw new RcException(operation, writes ? RcFailure.OutcomeUnknown : RcFailure.InvalidResponse);
+        }
+        catch (Exception ex) when (ex is HttpRequestException ||
+            ex is OperationCanceledException && (writes || !token.IsCancellationRequested))
+        {
+            throw new RcException(operation, writes ? RcFailure.OutcomeUnknown : RcFailure.Unavailable);
+        }
+    }
+
+    private static RcItem ParseItem(JsonElement item)
+    {
+        var path = item.GetProperty("Path").GetString() ?? throw new JsonException();
+        ValidatePath(path);
+        return new RcItem(path, item.GetProperty("Size").GetInt64(), item.GetProperty("IsDir").GetBoolean(),
+            item.TryGetProperty("ID", out var id) ? id.GetString() : null,
+            item.TryGetProperty("Hashes", out var hashes) ? hashes.Deserialize<Dictionary<string, string>>() : null);
+    }
+
+    private static void ValidateRoot(string root)
+    {
+        var colon = root.IndexOf(':');
+        if (colon <= 0 || !Regex.IsMatch(root[..colon], @"\A[A-Za-z0-9_-]+\z"))
+            throw new ArgumentException("RC filesystem must use a configured remote name.");
+        ValidatePath(root[(colon + 1)..], allowEmpty: true);
+    }
+
+    private static void ValidatePath(string path, bool allowEmpty = false)
+    {
+        if (allowEmpty && path.Length == 0)
+            return;
+        if (path.Any(char.IsControl) || path.IndexOfAny(['\\', ':']) >= 0 ||
+            path.Split('/').Any(part => string.IsNullOrWhiteSpace(part) || part is "." or ".." ||
+                part.EndsWith('.') || part.EndsWith(' ')))
+            throw new ArgumentException("RC paths must be unambiguous relative paths.");
+    }
+
+    public void Dispose() => client.Dispose();
+}

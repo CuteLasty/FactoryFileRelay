@@ -30,6 +30,14 @@ dotnet run --project src/FactoryFileRelay -- state-check path/to/state
 
 首次執行會建立 `relay.sqlite`。結束碼 0 表示狀態可用，2 表示狀態無法使用，3 表示另一個工作程序持有鎖。加上 `--hold` 可持鎖至讀到一行輸入或 EOF，供另一個程序驗證互斥。
 
+在已核准的隔離環境，透過執行環境提供 `FFR_RC_USER` 與 `FFR_RC_PASSWORD`，再對綁定 loopback 且已開啟驗證的 rclone 執行唯讀探測：
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- rc-probe http://127.0.0.1:5572/ drive:relay-test
+```
+
+成功時輸出後端宣告的 `DirMove` 與 `Hashes`。失敗時結束碼為 2。能力旗標仍需以實際目錄與測試檔確認。
+
 - [專案需求與驗收](docs/requirements.md)
 - [傳輸任務需求](docs/components/transfer/requirements.md)
 - [執行與維運需求](docs/components/operations/requirements.md)

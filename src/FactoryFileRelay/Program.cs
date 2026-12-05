@@ -25,9 +25,12 @@ public static class CliApplication
         if (args is ["state-check", _] or ["state-check", _, "--hold"])
             return CheckState(args[1], args.Length == 3, output, error);
 
+        if (args is ["rc-probe", var endpoint, var remote])
+            return ProbeRc(endpoint, remote, output, error);
+
         if (args is not ["scan", var configPath])
         {
-            error.WriteLine("Usage: FactoryFileRelay scan <config.yaml> | state-check <local-state-directory> [--hold]");
+            error.WriteLine("Usage: FactoryFileRelay scan <config.yaml> | state-check <local-state-directory> [--hold] | rc-probe <loopback-url> <remote:folder>");
             return 2;
         }
 
@@ -52,6 +55,28 @@ public static class CliApplication
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             error.WriteLine($"Unable to load configuration or scan a source ({ex.GetType().Name}).");
+            return 2;
+        }
+    }
+
+    private static int ProbeRc(string endpoint, string remote, TextWriter output, TextWriter error)
+    {
+        try
+        {
+            using var rc = new RcloneRc(new Uri(endpoint), Environment.GetEnvironmentVariable("FFR_RC_USER") ?? "",
+                Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "", remote);
+            var features = rc.ProbeAsync(CancellationToken.None).GetAwaiter().GetResult();
+            output.WriteLine(System.Text.Json.JsonSerializer.Serialize(features));
+            return 0;
+        }
+        catch (RcException ex)
+        {
+            error.WriteLine(ex.Message);
+            return 2;
+        }
+        catch (Exception ex) when (ex is ArgumentException or UriFormatException)
+        {
+            error.WriteLine("Invalid RC endpoint, remote, or credentials.");
             return 2;
         }
     }
