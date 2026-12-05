@@ -270,6 +270,86 @@ public sealed class StateTests : IDisposable
     private static IReadOnlyList<SourceCleanupAssessment> AssessCleanup(WorkStore store, ScanTask task, string batchId) =>
         new UploadSourceCleanupEligibility(store).AssessAsync(task, batchId, default).GetAwaiter().GetResult();
 
+    [Theory]
+    [InlineData("valid", "Verified", "Verified", 1)]
+    [InlineData("bad-hash", "IntegrityFailed", "IntegrityFailed", 1)]
+    [InlineData("remote-changed", "RemoteChanged", "RemoteChanged", 1)]
+    [InlineData("lost-complete", "OutcomeUnknown", "Verified", 1)]
+    [InlineData("lost-missing", "OutcomeUnknown", "OutcomeUnknown", 1)]
+    [InlineData("missing-checksum", "UnverifiableSource", "UnverifiableSource", 0)]
+    public void DownloadStaging_VerifiesTemporaryDataAndNeverMarksDelivered(string scenario, string first, string resumed, int copies)
+    {
+        var root = directory.CreateSubdirectory("incoming");
+        var relay = new DownloadRelay(root.FullName, scenario);
+        var fingerprint = new FileFingerprint(3, "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD");
+        var candidate = new DownloadCandidate("nested/photo.jpg", "file-id",
+            scenario == "missing-checksum" ? null : fingerprint,
+            scenario == "missing-checksum" ? IntegrityResult.Sha256Unavailable : IntegrityResult.Match);
+        var batch = new DownloadBatchPlan("123", "batch-id", [candidate]);
+        var key = new WorkKey(WorkOperation.Landing, "receive", batch.BatchId, candidate.RelativePath);
+        string? saved;
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+        {
+            relay.BeforeCopy = () => Assert.Equal(WorkStatus.Pending, state.Store.Find(key)!.Status);
+            Assert.Equal(first, Stage(state.Store, relay, batch, candidate).Status.ToString());
+            saved = state.Store.Find(key)?.Intent;
+            Assert.Equal(copies, relay.Copies);
+        }
+
+        using var restarted = StateSession.TryOpen(directory.FullName)!;
+        var result = Stage(restarted.Store, relay, batch, candidate);
+        Assert.Equal(resumed, result.Status.ToString());
+        Assert.Equal(copies, relay.Copies);
+        Assert.Equal(saved, restarted.Store.Find(key)?.Intent);
+        Assert.Equal(copies == 0 ? (WorkStatus?)null : WorkStatus.Pending, restarted.Store.Find(key)?.Status);
+        Assert.False(File.Exists(Path.Combine(root.FullName, "nested", "photo.jpg")));
+        if (result.Status == DownloadStagingStatus.Verified)
+        {
+            Assert.EndsWith(".tmp", result.TemporaryPath);
+            Assert.Equal("abc", File.ReadAllText(result.TemporaryPath!));
+        }
+        Assert.False(restarted.Store.TryBegin(key with { Operation = WorkOperation.Cleanup }, "remote object"));
+    }
+
+    private static DownloadStagingResult Stage(WorkStore store, IDownloadStagingRelay relay, DownloadBatchPlan batch,
+        DownloadCandidate candidate) =>
+        new DownloadStaging(store, relay).StageAsync("receive", batch, candidate, default).GetAwaiter().GetResult();
+
+    private sealed class DownloadRelay(string root, string scenario) : IDownloadStagingRelay
+    {
+        public string Scope => "drive:relay/a";
+        public string LocalRoot => root;
+        public int Copies { get; private set; }
+        public Action? BeforeCopy { get; set; }
+
+        public Task CopyAsync(string source, string destination, bool upload, CancellationToken cancellationToken)
+        {
+            BeforeCopy?.Invoke();
+            Assert.False(upload);
+            Assert.Equal("123_done/nested/photo.jpg", source);
+            Assert.EndsWith(".tmp", destination);
+            Copies++;
+            if (scenario != "lost-missing")
+                File.WriteAllText(Path.Combine(root, destination), scenario == "bad-hash" ? "xyz" : "abc");
+            if (scenario is "lost-missing" or "lost-complete")
+                throw new RcException("operations/copyfile", RcFailure.OutcomeUnknown);
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken cancellationToken)
+        {
+            IReadOnlyList<RcItem> result = recurse
+                ? [new("nested/photo.jpg", 3, false, scenario == "remote-changed" && Copies > 0 ? "other-id" : "file-id",
+                    new() { ["sha256"] = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD" })]
+                : [new("123_done", 0, true, "batch-id", null)];
+            return Task.FromResult(result);
+        }
+
+        public Task<RcCapabilities> ProbeAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<RcItem?> StatAsync(string path, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
     private static BatchPublicationResult Publish(WorkStore store, IUploadPublicationRelay relay, ScanTask task, string batchId) =>
         new UploadBatchPublication(store, relay).PublishAsync(task, batchId, default).GetAwaiter().GetResult();
 

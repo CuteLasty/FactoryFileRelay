@@ -27,6 +27,20 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay)
         return plans;
     }
 
+    public async Task<bool> VerifyCandidateAsync(string batchId, string directoryId, DownloadCandidate candidate,
+        CancellationToken token)
+    {
+        var name = batchId + "_done";
+        if (!IsPublishedName(name) || string.IsNullOrWhiteSpace(directoryId))
+            throw new ArgumentException("Invalid published batch identity.");
+        var published = new RcItem(name, 0, true, directoryId, null);
+        VerifyIdentity(await relay.ListPublicationAsync("", false, token), published, batchId);
+        var entries = await relay.ListPublicationAsync(name, true, token);
+        var current = BuildCandidates(entries).FirstOrDefault(file => file.RelativePath == candidate.RelativePath);
+        VerifyIdentity(await relay.ListPublicationAsync("", false, token), published, batchId);
+        return current is not null && current.ObjectId == candidate.ObjectId && current.Fingerprint == candidate.Fingerprint;
+    }
+
     private static bool IsPublishedName(string path) => Regex.IsMatch(path, @"\A[0-9]+_done\z");
 
     private static void VerifyIdentity(IReadOnlyList<RcItem> roots, RcItem published, string batchId)
@@ -73,7 +87,7 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay)
         }).OrderBy(item => item.RelativePath, StringComparer.Ordinal).ToArray();
     }
 
-    private static void ValidateDestinationPath(string path)
+    internal static void ValidateDestinationPath(string path)
     {
         try
         {
