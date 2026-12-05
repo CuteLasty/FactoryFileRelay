@@ -3,7 +3,8 @@ namespace FactoryFileRelay;
 internal enum DownloadCycleFailure { Remote, InvalidData, LocalIo, Unsupported, RetryWaiting, RetryExhausted }
 
 internal sealed record DownloadCycleFile(string BatchId, string RelativePath, DownloadLandingResult? Landing,
-    DownloadCycleFailure? Failure = null, RcFailure? RemoteFailure = null, bool PreviouslyFinalized = false);
+    DownloadCycleFailure? Failure = null, RcFailure? RemoteFailure = null, bool PreviouslyFinalized = false,
+    long DeliveredBytes = 0);
 
 internal sealed record DownloadCycleResult(IReadOnlyList<DownloadCycleFile> Files,
     IReadOnlyList<RelayCleanupTarget> AwaitingCleanup, DownloadCycleFailure? DiscoveryFailure = null,
@@ -51,7 +52,9 @@ internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay
                 var previouslyFinalized = (previous?.Status, result.Status) is
                     (WorkStatus.Completed, DownloadLandingStatus.Delivered) or
                     (WorkStatus.Skipped, DownloadLandingStatus.Skipped);
-                files.Add(new(batch.BatchId, file.RelativePath, result, PreviouslyFinalized: previouslyFinalized));
+                files.Add(new(batch.BatchId, file.RelativePath, result, PreviouslyFinalized: previouslyFinalized,
+                    DeliveredBytes: !previouslyFinalized && result.Status == DownloadLandingStatus.Delivered
+                        ? file.Fingerprint?.Size ?? 0 : 0));
             }
             catch (RcException ex)
             {

@@ -184,6 +184,8 @@ sequenceDiagram
 
 ## Observability｜可觀測性
 
+接收端可將每任務 JSON 摘要寫入本機輪替日誌，包含 UTC 時間、耗時、新增交付位元組數及失敗分類。輪替邊界與失敗處理見 [ADR 0005](adr/0005-receive-rolling-log.md)。
+
 以結構化 Rolling Log 記錄角色、任務 ID、批次 ID、工作識別、階段、嘗試次數、耗時、大小及結果。另記錄啟停、RC 斷線與恢復、重試耗盡、待查及清理失敗。若需概覽，可按掃描輪次記錄待處理、已送達、Skip 與失敗數。首版不設主動通知，輪替與保留上限依部署空間決定。
 
 ## Testing strategy｜測試策略

@@ -72,6 +72,8 @@ dotnet run --project src/FactoryFileRelay -- download-watch path/to/receive.yaml
 
 接收 YAML 可用 `discoveryMaxAttempts` 設定連續批次發現的最大嘗試次數（預設 `0` 表示維持無上限），並以 `discoveryRetrySeconds` 設定最短嘗試間隔（預設 60 秒）。啟用後，重啟會保留計數與最早重試時間。成功發現會自動重設。耗盡時回報 `RetryExhausted`。
 
+設定 `rollingLog` 可把任務摘要另存到狀態目錄的 `receive.log.jsonl`。預設每檔最多 1 MiB，保留 5 檔（含目前檔），可用 `maxBytes` 與 `retainedFiles` 調整。使用固定檔名輪替，檔案日誌寫入失敗時命令會停止並回報錯誤。
+
 排除故障並停止接收程序後，用原接收設定重設指定任務目前中繼範圍的唯讀預算。命令回報 `reset` 或 `unchanged`，並使用相同工作鎖與既有 SQLite。
 
 ```powershell

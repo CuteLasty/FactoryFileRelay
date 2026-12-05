@@ -3,6 +3,9 @@ stateDirectory: ./state
 pollSeconds: 60
 discoveryMaxAttempts: 5
 discoveryRetrySeconds: 60
+rollingLog:
+  maxBytes: 1048576
+  retainedFiles: 5
 tasks:
   - taskId: receive-a
     destinationRoot: ./incoming/product-a

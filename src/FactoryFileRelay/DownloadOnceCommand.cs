@@ -107,12 +107,13 @@ internal static class DownloadOnceCommand
             var password = Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "";
             return WithState(config.StateDirectory, error, store =>
             {
+                var log = config.RollingLog is null ? null : new ReceiveRollingLog(config.StateDirectory, config.RollingLog);
                 Task<int> Round(CancellationToken roundToken) => RunTasksAsync(config, output, async (task, taskToken) =>
                 {
                     using var relay = new RcloneDownloadRelay(endpoint, user, password, task.DriveFolder, task.DestinationRoot);
                     return await new DownloadCycle(store, relay, config.DiscoveryRetry, watchClock)
                         .RunAsync(task.TaskId, task.CollisionPolicy, taskToken);
-                }, roundToken);
+                }, roundToken, log, watchClock);
 
                 if (watchClock is null)
                     return Round(token).GetAwaiter().GetResult();
@@ -140,13 +141,17 @@ internal static class DownloadOnceCommand
             (task, _) => Task.FromResult(run(store, task)), CancellationToken.None).GetAwaiter().GetResult());
 
     internal static async Task<int> RunTasksAsync(ReceiveConfiguration config, TextWriter output,
-        Func<ReceiveTask, CancellationToken, Task<DownloadCycleResult>> run, CancellationToken token)
+        Func<ReceiveTask, CancellationToken, Task<DownloadCycleResult>> run, CancellationToken token,
+        ReceiveRollingLog? log = null, TimeProvider? clock = null)
     {
+        clock ??= TimeProvider.System;
         var exit = 0;
         foreach (var task in config.Tasks)
         {
             token.ThrowIfCancellationRequested();
-            exit = Math.Max(exit, WriteSummary(await run(task, token), output, task.TaskId));
+            var started = clock.GetTimestamp();
+            var result = await run(task, token);
+            exit = Math.Max(exit, WriteSummary(result, output, task.TaskId, log, clock.GetUtcNow(), clock.GetElapsedTime(started)));
         }
         return exit;
     }
@@ -168,7 +173,8 @@ internal static class DownloadOnceCommand
         return run(state.Store);
     }
 
-    private static int WriteSummary(DownloadCycleResult result, TextWriter output, string? taskId = null)
+    private static int WriteSummary(DownloadCycleResult result, TextWriter output, string? taskId = null,
+        ReceiveRollingLog? log = null, DateTimeOffset at = default, TimeSpan elapsed = default)
     {
         var previouslyFinalized = result.Files.Count(file => file.PreviouslyFinalized);
         var delivered = result.Files.Count(file => !file.PreviouslyFinalized && file.Landing?.Status == DownloadLandingStatus.Delivered);
@@ -181,6 +187,7 @@ internal static class DownloadOnceCommand
         var summary = new Dictionary<string, object?>
         {
             ["delivered"] = delivered,
+            ["deliveredBytes"] = result.Files.Sum(file => (decimal)file.DeliveredBytes),
             ["skipped"] = skipped,
             ["previouslyFinalized"] = previouslyFinalized,
             ["incomplete"] = incomplete,
@@ -193,6 +200,7 @@ internal static class DownloadOnceCommand
             summary["taskId"] = taskId;
         output.WriteLine(JsonSerializer.Serialize(summary));
         output.Flush();
+        log?.Append(summary, at, elapsed);
         return incomplete != 0 || result.DiscoveryFailure is not null ? 4 : 0;
     }
 

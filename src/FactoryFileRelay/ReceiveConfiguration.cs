@@ -7,6 +7,7 @@ internal sealed class ReceiveConfiguration
     public int PollSeconds { get; set; } = 60;
     public int DiscoveryMaxAttempts { get; set; }
     public int DiscoveryRetrySeconds { get; set; } = 60;
+    public ReceiveLogOptions? RollingLog { get; set; }
     public List<ReceiveTask> Tasks { get; set; } = [];
 
     internal DiscoveryRetryPolicy? DiscoveryRetry => DiscoveryMaxAttempts == 0 ? null :
@@ -21,6 +22,7 @@ internal sealed class ReceiveConfiguration
             throw new InvalidDataException("pollSeconds must be between 1 and 86400.");
         if (config.DiscoveryMaxAttempts is < 0 or > 1000 || config.DiscoveryRetrySeconds is < 1 or > 86400)
             throw new InvalidDataException("Invalid discovery retry limits.");
+        config.RollingLog?.Validate();
         RcloneRc.ValidateEndpoint(new Uri(config.RcEndpoint, UriKind.Absolute));
         var baseDirectory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         config.StateDirectory = ExistingDirectory(config.StateDirectory, baseDirectory);
@@ -32,6 +34,8 @@ internal sealed class ReceiveConfiguration
         {
             if (task is null || !TaskIdentity.IsValid(task.TaskId) || !ids.Add(task.TaskId))
                 throw new InvalidDataException("Receive task IDs must be valid and unique.");
+            if (config.RollingLog is not null && task.TaskId.Length > 128)
+                throw new InvalidDataException("Logged task IDs must be at most 128 characters.");
             task.DestinationRoot = ExistingDirectory(task.DestinationRoot, baseDirectory);
             if (local.Any(root => ScanConfiguration.Overlaps(root, task.DestinationRoot, Path.DirectorySeparatorChar, comparison)))
                 throw new InvalidDataException("Receive destination roots and the state directory must be disjoint.");
