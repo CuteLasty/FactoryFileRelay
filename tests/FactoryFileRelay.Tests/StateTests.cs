@@ -883,6 +883,56 @@ public sealed class StateTests : IDisposable
         public Task<RcItem?> StatAsync(string path, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
+    [Theory]
+    [InlineData("success", "Published", "NoCandidates", 1)]
+    [InlineData("rename-lost", "NeedsReview", "NoCandidates", 1)]
+    [InlineData("missing-hash", "BlockedByTransfer", "Deferred", 0)]
+    public void UploadCycle_PlansPublishesAndRecoversWithoutDuplicateWrites(string scenario,
+        string firstStatus, string resumedPlanning, int renames)
+    {
+        var root = directory.CreateSubdirectory("upload-cycle");
+        var nested = root.CreateSubdirectory("nested");
+        File.WriteAllText(Path.Combine(root.FullName, "first.jpg"), "first");
+        File.WriteAllText(Path.Combine(nested.FullName, "second.jpg"), "second");
+        var task = new ScanTask { TaskId = "product", SourceRoot = root.FullName, DriveFolder = "drive:relay/a" };
+        var relay = new UploadRelay(root.FullName, scenario);
+        var clock = new BatchClock();
+        string batchId;
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+        {
+            var initial = RunUploadCycle(state.Store, relay, clock, task);
+            Assert.Equal(UploadPlanningStatus.Created, initial.Planning);
+            var batch = Assert.Single(initial.Batches);
+            batchId = batch.BatchId;
+            Assert.False(batch.Resumed);
+            Assert.Equal(firstStatus, batch.Publication!.Status.ToString());
+            Assert.Equal(scenario == "success" ? 2 : 0, initial.PublishedFiles);
+        }
+
+        if (scenario == "missing-hash")
+            File.WriteAllText(Path.Combine(root.FullName, "new.jpg"), "new");
+        using var reopened = StateSession.TryOpen(directory.FullName)!;
+        var resumed = RunUploadCycle(reopened.Store, relay, clock, task);
+        Assert.Equal(resumedPlanning, resumed.Planning.ToString());
+        Assert.Equal(2, relay.Copies.Count);
+        Assert.Equal(renames, relay.Renames);
+        if (scenario == "success")
+            Assert.Empty(resumed.Batches);
+        else
+        {
+            var batch = Assert.Single(resumed.Batches);
+            Assert.True(batch.Resumed);
+            Assert.Equal(batchId, batch.BatchId);
+        }
+        if (scenario == "missing-hash")
+            Assert.Null(reopened.Store.Find(new(WorkOperation.Upload, task.TaskId, "", "new.jpg")));
+        Assert.Equal(scenario == "rename-lost" ? 2 : 0, resumed.PublishedFiles);
+        Assert.True(File.Exists(Path.Combine(nested.FullName, "second.jpg")));
+    }
+
+    private static UploadCycleResult RunUploadCycle(WorkStore store, IUploadPublicationRelay relay, TimeProvider clock,
+        ScanTask task) => new UploadCycle(store, relay, clock).RunAsync(task, default).GetAwaiter().GetResult();
+
     private static BatchPublicationResult Publish(WorkStore store, IUploadPublicationRelay relay, ScanTask task, string batchId) =>
         new UploadBatchPublication(store, relay).PublishAsync(task, batchId, default).GetAwaiter().GetResult();
 
