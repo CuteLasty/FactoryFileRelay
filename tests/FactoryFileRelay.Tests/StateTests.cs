@@ -157,6 +157,85 @@ public sealed class StateTests : IDisposable
         Assert.Empty(state.Store.PendingUploadBatches("task"));
     }
 
+    [Theory]
+    [InlineData("success", "Verified", 2)]
+    [InlineData("changed", "SourceChanged", 2)]
+    [InlineData("missing-hash", "IntegrityFailed", 2)]
+    [InlineData("lost-copied", "OutcomeUnknown", 2)]
+    [InlineData("lost-missing", "OutcomeUnknown", 2)]
+    public void UploadTransfer_PreservesBatchAndRecoversWithoutRecopy(string scenario, string expected, int copies)
+    {
+        var root = directory.CreateSubdirectory("photos");
+        var nested = root.CreateSubdirectory("nested");
+        File.WriteAllText(Path.Combine(root.FullName, "first.jpg"), "first");
+        var second = Path.Combine(nested.FullName, "second.jpg");
+        File.WriteAllText(second, "second");
+        var task = new ScanTask { TaskId = "product", SourceRoot = root.FullName, DriveFolder = "drive:relay/a" };
+        var relay = new UploadRelay(root.FullName, scenario);
+        string batchId;
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+        {
+            var batch = new UploadBatchPlanner(state.Store, new BatchClock()).Plan(task)!;
+            batchId = batch.BatchId;
+            var result = VerifyUpload(state.Store, relay, task, batchId);
+            Assert.Equal(expected, result.Status.ToString());
+            Assert.Equal(scenario == "success" ? 2 : 0, result.Members.Count);
+            Assert.Equal(copies, relay.Copies.Count);
+            Assert.All(relay.Copies, path => Assert.StartsWith(batchId + "/", path));
+            Assert.Equal(WorkStatus.Completed, state.Store.Find(new(WorkOperation.UploadTransfer, task.TaskId, batchId, "first.jpg"))!.Status);
+        }
+
+        using var restarted = StateSession.TryOpen(directory.FullName)!;
+        var resumed = VerifyUpload(restarted.Store, relay, task, batchId);
+        Assert.Equal(scenario == "lost-copied" ? "Verified" : expected, resumed.Status.ToString());
+        Assert.Equal(copies, relay.Copies.Count);
+        Assert.True(File.Exists(second));
+    }
+
+    // Keep acquisition and release of the named mutex on the test thread.
+    private static UploadTransferResult VerifyUpload(WorkStore store, IRelayFiles relay, ScanTask task, string batchId) =>
+        new UploadBatchTransfer(store, relay).VerifyAsync(task, batchId, default).GetAwaiter().GetResult();
+
+    private sealed class UploadRelay(string root, string scenario) : IRelayFiles
+    {
+        private readonly List<RcItem> items = [];
+        private string? batch;
+        public List<string> Copies { get; } = [];
+
+        public Task CopyAsync(string source, string destination, bool upload, CancellationToken cancellationToken)
+        {
+            Assert.True(upload);
+            Copies.Add(destination);
+            var separator = destination.IndexOf('/');
+            batch = destination[..separator];
+            Assert.Equal(source, destination[(separator + 1)..]);
+            var path = Path.Combine(root, source);
+            var payload = File.ReadAllBytes(path);
+            var second = source == "nested/second.jpg";
+            if (!(second && scenario == "lost-missing"))
+            {
+                var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload));
+                items.Add(new RcItem(source, payload.Length, false, "file", second && scenario == "missing-hash" ?
+                    null : new() { ["sha256"] = hash }));
+            }
+            if (second && scenario == "changed")
+                File.WriteAllText(path, "changed");
+            if (second && scenario is "lost-copied" or "lost-missing")
+                throw new RcException("operations/copyfile", RcFailure.OutcomeUnknown);
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken cancellationToken)
+        {
+            IReadOnlyList<RcItem> result = recurse ? items : batch is null ? [] : [new(batch, -1, true, "batch-id", null)];
+            return Task.FromResult(result);
+        }
+
+        public Task<RcCapabilities> ProbeAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<RcItem?> StatAsync(string path, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
     private sealed class BatchClock : TimeProvider
     {
         private readonly DateTimeOffset now = DateTimeOffset.UtcNow.AddDays(1);
