@@ -1,6 +1,6 @@
 # FactoryFileRelay 首版實作計畫
 
-狀態：階段 1 已完成；階段 2 的篩選與衝突語意確認後可開始。依據 [AGENTS.md](../AGENTS.md)、[需求](requirements.md)、[架構](architecture.md)、[ADR 0001](adr/0001-local-state-and-restart-recovery.md) 與 [ADR 0002](adr/0002-drive-batch-directory-publication.md)。
+狀態：階段 1、2 已完成，下一步建議驗證本機狀態與單機互斥。依據 [AGENTS.md](../AGENTS.md)、[需求](requirements.md)、[架構](architecture.md)、[ADR 0001](adr/0001-local-state-and-restart-recovery.md) 與 [ADR 0002](adr/0002-drive-batch-directory-publication.md)。
 
 ## 共同完成條件
 
@@ -22,6 +22,8 @@
 - **Explicitly excluded work**：設定解析、資料庫、掃描、傳輸、服務註冊及外部連線。
 
 ## 2. 任務設定與掃描
+
+**狀態：已完成。** 驗證紀錄見 [progress.md](progress.md)。
 
 - **Goal**：離線識別各產品可處理的新照片，覆蓋 FR-02、FR-03 的掃描部分。
 - **Files expected to change**：`src/` 設定、路徑與掃描模組，`tests/` 對應測試，範例 YAML、`docs/progress.md`。

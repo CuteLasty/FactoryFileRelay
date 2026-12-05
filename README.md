@@ -2,7 +2,7 @@
 
 透過 Google Drive 暫存區在廠區間搬運檔案。工具驗證傳輸結果，確認檔案在目的端落地後清理中繼檔，並支援中斷後恢復。
 
-目前已完成 .NET 10 walking skeleton；傳輸功能尚待實作。已指定 C#、.NET 10 與 rclone RC API，並要求支援服務及 CLI 模式。
+目前可離線載入多任務 YAML 並掃描來源照片。傳輸功能尚待實作。
 
 ## 快速入門
 
@@ -13,6 +13,14 @@ dotnet build
 dotnet test
 dotnet run --project src/FactoryFileRelay
 ```
+
+將 [範例設定](examples/scan.yaml) 複製至你的設定目錄，調整各任務的來源與 Drive 目錄，再從儲存庫根目錄執行：
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- scan path/to/scan.yaml
+```
+
+`sourceRoot` 可用絕對路徑或相對於 YAML 所在目錄的路徑。掃描只執行一次，每行輸出一筆包含 `taskId` 和 `relativePath` 的 JSON。掃描失敗時結束碼為 2。候選清單包含檔名，請依現場資料政策保管。
 
 - [專案需求與驗收](docs/requirements.md)
 - [傳輸任務需求](docs/components/transfer/requirements.md)
