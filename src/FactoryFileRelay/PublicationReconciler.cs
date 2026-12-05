@@ -21,23 +21,44 @@ internal sealed class PublicationReconciler(IRelayFiles relay)
         if (!OnlyExpectedDirectory(roots, publishedName, batch, directoryId))
             return PublicationObservation.NeedsReview;
 
-        var entries = await relay.ListPublicationAsync(publishedName, true, cancellationToken);
+        return await MatchesDirectoryAsync(publishedName, batch, directoryId, members, cancellationToken)
+            ? PublicationObservation.Published
+            : PublicationObservation.NeedsReview;
+    }
+
+    public async Task<string?> VerifyOriginalAsync(string batch, IReadOnlyList<PublicationMember> members,
+        CancellationToken cancellationToken)
+    {
+        var roots = await relay.ListPublicationAsync("", false, cancellationToken);
+        var original = roots.FirstOrDefault(item => item.IsDir && item.Path == batch);
+        if (string.IsNullOrWhiteSpace(original?.ID) ||
+            !OnlyExpectedDirectory(roots, batch, batch + "_done", original.ID))
+            return null;
+
+        ValidateManifest(batch, original.ID, members);
+        return await MatchesDirectoryAsync(batch, batch + "_done", original.ID, members, cancellationToken)
+            ? original.ID
+            : null;
+    }
+
+    private async Task<bool> MatchesDirectoryAsync(string name, string other, string directoryId,
+        IReadOnlyList<PublicationMember> members, CancellationToken cancellationToken)
+    {
+        var entries = await relay.ListPublicationAsync(name, true, cancellationToken);
         var files = new Dictionary<string, RcItem>(StringComparer.Ordinal);
         foreach (var entry in entries.Where(entry => !entry.IsDir))
         {
             if (!files.TryAdd(entry.Path, entry))
-                return PublicationObservation.NeedsReview;
+                return false;
         }
 
         if (files.Count != members.Count || members.Any(member =>
             !files.TryGetValue(member.Path, out var file) ||
             TransferIntegrity.Compare(new FileFingerprint(member.Size, member.Sha256), file.Size, file.Hashes) != IntegrityResult.Match))
-            return PublicationObservation.NeedsReview;
+            return false;
 
-        roots = await relay.ListPublicationAsync("", false, cancellationToken);
-        return OnlyExpectedDirectory(roots, publishedName, batch, directoryId)
-            ? PublicationObservation.Published
-            : PublicationObservation.NeedsReview;
+        var roots = await relay.ListPublicationAsync("", false, cancellationToken);
+        return OnlyExpectedDirectory(roots, name, other, directoryId);
     }
 
     internal static void ValidateManifest(string batch, string directoryId, IReadOnlyList<PublicationMember> members)

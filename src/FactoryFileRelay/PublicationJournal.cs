@@ -6,6 +6,8 @@ internal sealed record PublicationIntent(string Scope, string DirectoryId, Publi
 
 internal sealed class PublicationJournal(WorkStore store, PublicationReconciler reconciler, string scope)
 {
+    public bool Exists(string taskId, string batch) => store.Find(Key(taskId, batch)) is not null;
+
     // A caller may issue the initial rename only after this insert succeeds.
     public bool TryPrepare(string taskId, string batch, string directoryId, IReadOnlyList<PublicationMember> members)
     {

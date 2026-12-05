@@ -196,11 +196,50 @@ public sealed class StateTests : IDisposable
     private static UploadTransferResult VerifyUpload(WorkStore store, IRelayFiles relay, ScanTask task, string batchId) =>
         new UploadBatchTransfer(store, relay).VerifyAsync(task, batchId, default).GetAwaiter().GetResult();
 
-    private sealed class UploadRelay(string root, string scenario) : IRelayFiles
+    [Theory]
+    [InlineData("success", "Published", "Published", 1)]
+    [InlineData("missing-hash", "BlockedByTransfer", "BlockedByTransfer", 0)]
+    [InlineData("extra-file", "NeedsReview", "NeedsReview", 0)]
+    [InlineData("rename-lost", "NeedsReview", "Published", 1)]
+    [InlineData("rename-pending", "NeedsReview", "NeedsReview", 1)]
+    public void UploadPublication_GatesRenameAndRecoversWithoutResending(string scenario, string first, string resumed, int renames)
+    {
+        var root = directory.CreateSubdirectory("publish");
+        var nested = root.CreateSubdirectory("nested");
+        File.WriteAllText(Path.Combine(root.FullName, "first.jpg"), "first");
+        var second = Path.Combine(nested.FullName, "second.jpg");
+        File.WriteAllText(second, "second");
+        var task = new ScanTask { TaskId = "product", SourceRoot = root.FullName, DriveFolder = "drive:relay/a" };
+        var relay = new UploadRelay(root.FullName, scenario);
+        string batchId;
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+        {
+            batchId = new UploadBatchPlanner(state.Store, new BatchClock()).Plan(task)!.BatchId;
+            relay.BeforeRename = () => Assert.Equal(WorkStatus.Pending,
+                state.Store.Find(new(WorkOperation.Publication, task.TaskId, batchId, ""))!.Status);
+            Assert.Equal(first, Publish(state.Store, relay, task, batchId).Status.ToString());
+            Assert.Equal(renames, relay.Renames);
+        }
+
+        using var restarted = StateSession.TryOpen(directory.FullName)!;
+        Assert.Equal(resumed, Publish(restarted.Store, relay, task, batchId).Status.ToString());
+        Assert.Equal(renames, relay.Renames);
+        Assert.Equal(2, relay.Copies.Count);
+        Assert.Equal(resumed == "Published" ? 0 : 1, restarted.Store.PendingUploadBatches(task.TaskId).Count);
+        Assert.Equal("second", File.ReadAllText(second));
+    }
+
+    private static BatchPublicationResult Publish(WorkStore store, IUploadPublicationRelay relay, ScanTask task, string batchId) =>
+        new UploadBatchPublication(store, relay).PublishAsync(task, batchId, default).GetAwaiter().GetResult();
+
+    private sealed class UploadRelay(string root, string scenario) : IUploadPublicationRelay
     {
         private readonly List<RcItem> items = [];
         private string? batch;
         public List<string> Copies { get; } = [];
+        public string Scope => "drive:relay/a";
+        public int Renames { get; private set; }
+        public Action? BeforeRename { get; set; }
 
         public Task CopyAsync(string source, string destination, bool upload, CancellationToken cancellationToken)
         {
@@ -220,8 +259,23 @@ public sealed class StateTests : IDisposable
             }
             if (second && scenario == "changed")
                 File.WriteAllText(path, "changed");
+            if (second && scenario == "extra-file")
+                items.Add(new RcItem("unexpected.jpg", 42, false, "unexpected", null));
             if (second && scenario is "lost-copied" or "lost-missing")
                 throw new RcException("operations/copyfile", RcFailure.OutcomeUnknown);
+            return Task.CompletedTask;
+        }
+
+        public Task RenameBatchAsync(string batchId, string directoryId, CancellationToken token)
+        {
+            BeforeRename?.Invoke();
+            Assert.Equal(batchId, batch);
+            Assert.Equal("batch-id", directoryId);
+            Renames++;
+            if (scenario != "rename-pending")
+                batch += "_done";
+            if (scenario is "rename-lost" or "rename-pending")
+                throw new RcException("rename", RcFailure.OutcomeUnknown);
             return Task.CompletedTask;
         }
 
