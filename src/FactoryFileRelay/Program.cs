@@ -22,9 +22,12 @@ public static class CliApplication
             return 0;
         }
 
+        if (args is ["state-check", _] or ["state-check", _, "--hold"])
+            return CheckState(args[1], args.Length == 3, output, error);
+
         if (args is not ["scan", var configPath])
         {
-            error.WriteLine("Usage: FactoryFileRelay scan <config.yaml>");
+            error.WriteLine("Usage: FactoryFileRelay scan <config.yaml> | state-check <local-state-directory> [--hold]");
             return 2;
         }
 
@@ -49,6 +52,30 @@ public static class CliApplication
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             error.WriteLine($"Unable to load configuration or scan a source ({ex.GetType().Name}).");
+            return 2;
+        }
+    }
+
+    private static int CheckState(string directory, bool hold, TextWriter output, TextWriter error)
+    {
+        try
+        {
+            using var state = StateSession.TryOpen(directory);
+            if (state is null)
+            {
+                error.WriteLine("Another FactoryFileRelay worker is running.");
+                return 3;
+            }
+            output.WriteLine("State ready.");
+            output.Flush();
+            if (hold)
+                Console.ReadLine();
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+            or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            error.WriteLine($"State unavailable ({ex.GetType().Name}). Processing stopped.");
             return 2;
         }
     }

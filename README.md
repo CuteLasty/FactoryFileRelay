@@ -2,7 +2,7 @@
 
 透過 Google Drive 暫存區在廠區間搬運檔案。工具驗證傳輸結果，確認檔案在目的端落地後清理中繼檔，並支援中斷後恢復。
 
-目前可離線載入多任務 YAML 並掃描來源照片。傳輸功能尚待實作。
+目前可離線載入多任務 YAML、掃描來源照片及檢查本機 SQLite 狀態。傳輸功能尚待實作。
 
 ## 快速入門
 
@@ -21,6 +21,14 @@ dotnet run --project src/FactoryFileRelay -- scan path/to/scan.yaml
 ```
 
 `sourceRoot` 可用絕對路徑或相對於 YAML 所在目錄的路徑。掃描只執行一次，每行輸出一筆包含 `taskId` 和 `relativePath` 的 JSON。掃描失敗時結束碼為 2。候選清單包含檔名，請依現場資料政策保管。
+
+以既有的受控本機目錄檢查狀態存取與互斥：
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- state-check path/to/state
+```
+
+首次執行會建立 `relay.sqlite`。結束碼 0 表示狀態可用，2 表示狀態無法使用，3 表示另一個工作程序持有鎖。加上 `--hold` 可持鎖至讀到一行輸入或 EOF，供另一個程序驗證互斥。
 
 - [專案需求與驗收](docs/requirements.md)
 - [傳輸任務需求](docs/components/transfer/requirements.md)

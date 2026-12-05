@@ -1,6 +1,6 @@
 # FactoryFileRelay 首版實作計畫
 
-狀態：階段 1、2 已完成，下一步建議驗證本機狀態與單機互斥。依據 [AGENTS.md](../AGENTS.md)、[需求](requirements.md)、[架構](architecture.md)、[ADR 0001](adr/0001-local-state-and-restart-recovery.md) 與 [ADR 0002](adr/0002-drive-batch-directory-publication.md)。
+狀態：階段 1 至 3 已完成，下一步建議實作 RC 轉接器與能力探測。依據 [AGENTS.md](../AGENTS.md)、[需求](requirements.md)、[架構](architecture.md)、[ADR 0001](adr/0001-local-state-and-restart-recovery.md) 與 [ADR 0002](adr/0002-drive-batch-directory-publication.md)。
 
 ## 共同完成條件
 
@@ -35,6 +35,8 @@
 - **Explicitly excluded work**：上下載、持久化、設備協定與未定的篩選行為。
 
 ## 3. 本機狀態與單機互斥
+
+**狀態：已完成。** 驗證紀錄見 [progress.md](progress.md)。
 
 - **Goal**：先獨立驗證 ADR 0001 的持久化、工作識別與共用程序鎖。
 - **Files expected to change**：`src/` 核心狀態、SQLite、Host 鎖定模組，`tests/` 狀態與多程序測試，`docs/progress.md`。

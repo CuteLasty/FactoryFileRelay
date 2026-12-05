@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="YamlDotNet" Version="16.3.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.8" />
     <InternalsVisibleTo Include="FactoryFileRelay.Tests" />
   </ItemGroup>
 </Project>

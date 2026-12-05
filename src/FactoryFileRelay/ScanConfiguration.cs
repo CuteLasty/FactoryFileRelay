@@ -33,8 +33,7 @@ internal sealed class ScanConfiguration
         var folders = new List<string>();
         foreach (var task in config.Tasks)
         {
-            if (task is null || task.TaskId is null ||
-                !Regex.IsMatch(task.TaskId, @"\A[A-Za-z0-9_-]+\z") || !ids.Add(task.TaskId))
+            if (task is null || !TaskIdentity.IsValid(task.TaskId) || !ids.Add(task.TaskId))
                 throw new InvalidDataException("taskId must be unique and contain only letters, digits, _ or -.");
 
             if (string.IsNullOrWhiteSpace(task.SourceRoot))
@@ -98,6 +97,12 @@ internal sealed class ScanConfiguration
             return new Regex(expression.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant |
                 RegexOptions.Singleline | RegexOptions.NonBacktracking);
         }).ToArray();
+}
+
+internal static class TaskIdentity
+{
+    public static bool IsValid(string? value) =>
+        value is not null && Regex.IsMatch(value, @"\A[A-Za-z0-9_-]+\z");
 }
 
 internal sealed class ScanTask
