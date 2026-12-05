@@ -1,0 +1,7 @@
+**/bin/
+**/obj/
+.vs/
+.codegraph/
+TestResults/
+*.user
+*.suo

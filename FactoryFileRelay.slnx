@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/FactoryFileRelay/FactoryFileRelay.csproj" />
+  <Project Path="tests/FactoryFileRelay.Tests/FactoryFileRelay.Tests.csproj" />
+</Solution>
