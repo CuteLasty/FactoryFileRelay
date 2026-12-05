@@ -193,6 +193,71 @@ public sealed class RcloneRcTests
         Assert.Equal(count, calls);
     }
 
+    [Fact]
+    public async Task DownloadDiscovery_OnlyReadsPublishedBatchesAndPreservesPaths()
+    {
+        const string published = "202612060001_done";
+        var hash = new string('a', 64);
+        var paths = new List<string>();
+        using var rc = Create(async (request, token) =>
+        {
+            Assert.Equal("/operations/list", request.RequestUri!.AbsolutePath);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            var remote = body.RootElement.GetProperty("remote").GetString()!;
+            paths.Add(remote);
+            return remote == "" ? ListReply([
+                new(published, 0, true, "batch", null),
+                new("202612060002", 0, true, "unpublished", null),
+                new("folder_done", 0, true, "unrelated", null),
+            ]) : ListReply([
+                new(published + "/nested/photo.jpg", 42, false, "object", new() { ["sha256"] = hash }),
+                new(published + "/no-hash.jpg", 42, false, "no-hash", new() { ["md5"] = "ignored" }),
+                new(published + "/unknown-size.jpg", -1, false, "unknown-size", new() { ["sha256"] = hash }),
+            ]);
+        });
+        var plan = Assert.Single(await new DownloadBatchPlanner(rc).DiscoverAsync(default));
+        Assert.Equal("202612060001", plan.BatchId);
+        Assert.Equal("batch", plan.DirectoryId);
+        Assert.Equal(new DownloadCandidate("nested/photo.jpg", "object", new FileFingerprint(42, hash), IntegrityResult.Match), plan.Files[0]);
+        Assert.Equal(IntegrityResult.Sha256Unavailable, plan.Files[1].Integrity);
+        Assert.Equal(IntegrityResult.SizeUnavailable, plan.Files[2].Integrity);
+        Assert.All(plan.Files.Skip(1), file => Assert.Null(file.Fingerprint));
+        Assert.Equal(new[] { "", published, "" }, paths);
+    }
+
+    [Theory]
+    [InlineData("changed-id")]
+    [InlineData("old-name")]
+    [InlineData("duplicate-id")]
+    [InlineData("missing-id")]
+    [InlineData("file-ancestor")]
+    [InlineData("reserved-windows-name")]
+    public async Task DownloadDiscovery_FailsClosedOnAmbiguityOrUnsafePaths(string scenario)
+    {
+        const string published = "123_done";
+        var rootReads = 0;
+        using var rc = Create(async (request, token) =>
+        {
+            Assert.Equal("/operations/list", request.RequestUri!.AbsolutePath);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            if (body.RootElement.GetProperty("remote").GetString() == "")
+            {
+                var directory = new RcItem(published, 0, true, ++rootReads == 2 ? "changed" : "batch", null);
+                return ListReply(scenario == "old-name" ? [directory, directory with { Path = "123" }] : [directory]);
+            }
+            var file = new RcItem(published + "/photo.jpg", 42, false, "object", null);
+            return ListReply(scenario switch
+            {
+                "duplicate-id" => [file, file with { Path = published + "/alias.jpg" }],
+                "missing-id" => [file with { ID = null }],
+                "file-ancestor" => [file, file with { Path = file.Path + "/other.jpg", ID = "other" }],
+                "reserved-windows-name" => [file with { Path = published + "/CON.jpg" }],
+                _ => [file],
+            });
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() => new DownloadBatchPlanner(rc).DiscoverAsync(default));
+    }
+
     private static HttpResponseMessage ListReply(RcItem[] items) =>
         Reply(JsonSerializer.Serialize(new { list = items }));
 

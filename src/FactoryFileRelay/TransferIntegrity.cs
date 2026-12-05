@@ -43,18 +43,27 @@ internal static class TransferIntegrity
         if (observedSize != expected.Size)
             return IntegrityResult.SizeMismatch;
 
+        var hashResult = ReadSha256(observedHashes, out var observed);
+        if (hashResult != IntegrityResult.Match)
+            return hashResult;
+        return string.Equals(expected.Sha256, observed, StringComparison.OrdinalIgnoreCase)
+            ? IntegrityResult.Match
+            : IntegrityResult.Sha256Mismatch;
+    }
+
+    internal static IntegrityResult ReadSha256(IReadOnlyDictionary<string, string>? observedHashes, out string? observed)
+    {
+        observed = null;
         var hashes = observedHashes?.Where(hash => hash.Key.Equals("sha256", StringComparison.OrdinalIgnoreCase)).ToArray();
         if (hashes is null or [])
             return IntegrityResult.Sha256Unavailable;
         if (hashes.Length != 1)
             return IntegrityResult.Sha256Invalid;
-        var observed = hashes[0].Value;
+        observed = hashes[0].Value;
         if (string.IsNullOrWhiteSpace(observed))
             return IntegrityResult.Sha256Unavailable;
         if (!IsSha256(observed))
             return IntegrityResult.Sha256Invalid;
-        return string.Equals(expected.Sha256, observed, StringComparison.OrdinalIgnoreCase)
-            ? IntegrityResult.Match
-            : IntegrityResult.Sha256Mismatch;
+        return IntegrityResult.Match;
     }
 }
