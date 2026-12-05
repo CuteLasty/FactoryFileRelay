@@ -89,6 +89,70 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
         }
     }
 
+    [IsolatedDriveFact]
+    public async Task VerifiedDownloadLandsInTheBoundLocalDirectory()
+    {
+        var root = Required("FFR_DRIVE_TEST_ROOT");
+        var endpoint = new Uri(Required("FFR_DRIVE_TEST_RC_URL"));
+        var user = Required("FFR_RC_USER");
+        var password = Required("FFR_RC_PASSWORD");
+        var container = "ffr-download-" + Guid.NewGuid().ToString("N");
+        var scope = root + (root.EndsWith(':') ? "" : "/") + container;
+        const string path = "nested/synthetic.bin";
+        const string remotePath = "123_done/" + path;
+        var payload = Encoding.UTF8.GetBytes("FactoryFileRelay synthetic download validation");
+        var fixture = Directory.CreateTempSubdirectory("ffr-download-");
+        try
+        {
+            var incoming = fixture.CreateSubdirectory("incoming");
+            using var relay = new RcloneDownloadRelay(endpoint, user, password, scope, incoming.FullName);
+            using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+            {
+                BaseAddress = endpoint,
+                Timeout = TimeSpan.FromSeconds(60),
+            };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
+                Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{password}")));
+
+            await File.WriteAllBytesAsync(Path.Combine(fixture.FullName, "fixture.bin"), payload);
+            output.WriteLine($"Isolated download directory: {container}");
+            await Call("operations/copyfile", new
+            {
+                srcFs = fixture.FullName, srcRemote = "fixture.bin", dstFs = root, dstRemote = $"{container}/{remotePath}",
+            });
+            var batch = Assert.Single(await new DownloadBatchPlanner(relay).DiscoverAsync(default));
+            var candidate = Assert.Single(batch.Files);
+            Assert.Equal(path, candidate.RelativePath);
+            Assert.Equal(DownloadLandingStatus.Delivered, Land(fixture.FullName, relay, batch, candidate).Status);
+            Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(incoming.FullName, path)));
+            Assert.Empty(Directory.GetFiles(incoming.FullName, "*.tmp", SearchOption.AllDirectories));
+            using (var state = StateSession.TryOpen(fixture.FullName)!)
+                Assert.Equal(WorkStatus.Completed, state.Store.Find(new(WorkOperation.Landing, "drive-test", batch.BatchId, path))!.Status);
+            Assert.Equal(candidate.ObjectId, Assert.Single((await new DownloadBatchPlanner(relay).DiscoverAsync(default)).Single().Files).ObjectId);
+
+            await Call("operations/deletefile", new { fs = root, remote = $"{container}/{remotePath}" });
+            foreach (var directory in new[] { $"{container}/123_done/nested", $"{container}/123_done", container })
+                await Call("operations/rmdir", new { fs = root, remote = directory });
+
+            async Task Call(string operation, object arguments)
+            {
+                using var response = await http.PostAsJsonAsync(operation, arguments);
+                Assert.True(response.IsSuccessStatusCode, $"RC {operation} returned HTTP {(int)response.StatusCode}.");
+            }
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    private static DownloadLandingResult Land(string directory, IDownloadStagingRelay relay, DownloadBatchPlan batch,
+        DownloadCandidate candidate)
+    {
+        using var state = StateSession.TryOpen(directory)!;
+        return new DownloadLanding(state.Store, relay).LandAsync("drive-test", batch, candidate, default).GetAwaiter().GetResult();
+    }
+
     // The named mutex must be released by the thread that acquired it.
     private static PublicationObservation Recover(string directory, string root, string batch, PublicationReconciler reconciler)
     {

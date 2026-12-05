@@ -44,6 +44,8 @@ dotnet run --project src/FactoryFileRelay -- rc-probe http://127.0.0.1:5572/ dri
 dotnet test --filter FullyQualifiedName~DrivePublicationTests
 ```
 
+只驗證真實 RC 下載到本機，可使用 `dotnet test --filter FullyQualifiedName~VerifiedDownloadLandsInTheBoundLocalDirectory`。此案例會在隔離目錄建立一次性合成批次，並於驗收後清理。
+
 - [專案需求與驗收](docs/requirements.md)
 - [傳輸任務需求](docs/components/transfer/requirements.md)
 - [執行與維運需求](docs/components/operations/requirements.md)

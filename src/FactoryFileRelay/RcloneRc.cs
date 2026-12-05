@@ -143,6 +143,25 @@ internal sealed class RcloneRc : IRelayFiles, IDisposable
         }, true, cancellationToken);
     }
 
+    internal async Task DownloadToLocalAsync(string source, string destination, string localDirectory,
+        CancellationToken cancellationToken)
+    {
+        ValidatePath(source);
+        DownloadBatchPlanner.ValidateDestinationPath(destination);
+        if (!Regex.IsMatch(source, @"\A[0-9]+_done/") ||
+            !Regex.IsMatch(destination.Split('/')[^1], @"\A\.ffr-[0-9a-f]{32}\.tmp\z"))
+            throw new ArgumentException("RC download must use a published member and a reserved staging path.");
+
+        DownloadStaging.VerifyLocalRoot(Path.GetDirectoryName(Path.Combine(localDirectory, destination))!);
+        await CallAsync("operations/copyfile", new
+        {
+            srcFs = remoteRoot,
+            srcRemote = source,
+            dstFs = new { type = "local", _root = localDirectory },
+            dstRemote = destination,
+        }, true, cancellationToken);
+    }
+
     private async Task<JsonElement> CallAsync(string operation, object payload, bool writes, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
