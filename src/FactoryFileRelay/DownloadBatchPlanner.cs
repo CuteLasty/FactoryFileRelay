@@ -28,7 +28,7 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay)
     }
 
     public async Task<bool> VerifyCandidateAsync(string batchId, string directoryId, DownloadCandidate candidate,
-        CancellationToken token)
+        CancellationToken token, bool requireFingerprint = true)
     {
         var name = batchId + "_done";
         if (!IsPublishedName(name) || string.IsNullOrWhiteSpace(directoryId))
@@ -38,7 +38,8 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay)
         var entries = await relay.ListPublicationAsync(name, true, token);
         var current = BuildCandidates(entries).FirstOrDefault(file => file.RelativePath == candidate.RelativePath);
         VerifyIdentity(await relay.ListPublicationAsync("", false, token), published, batchId);
-        return current is not null && current.ObjectId == candidate.ObjectId && current.Fingerprint == candidate.Fingerprint;
+        return current is not null && current.ObjectId == candidate.ObjectId &&
+            (!requireFingerprint || current.Fingerprint == candidate.Fingerprint);
     }
 
     private static bool IsPublishedName(string path) => Regex.IsMatch(path, @"\A[0-9]+_done\z");

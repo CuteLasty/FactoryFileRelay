@@ -37,6 +37,8 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
         VerifyLocalRoot(root);
         var key = new WorkKey(WorkOperation.Landing, taskId, batch.BatchId, candidate.RelativePath);
         var existing = store.Find(key);
+        if (existing?.Status == WorkStatus.Skipped)
+            return new(DownloadStagingStatus.AlreadyFinalized);
         var temporaryName = $".ffr-{Guid.NewGuid():N}.tmp";
         var intent = new LandingIntent(relay.Scope, root, batch.DirectoryId, candidate.ObjectId, candidate.RelativePath,
             temporaryName, fingerprint, SiblingPath(candidate.RelativePath, temporaryName));
@@ -112,7 +114,7 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
         }
     }
 
-    private static void VerifyLocalRoot(string root)
+    internal static void VerifyLocalRoot(string root)
     {
         for (DirectoryInfo? directory = new(root); directory is not null; directory = directory.Parent)
         {

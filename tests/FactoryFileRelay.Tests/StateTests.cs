@@ -365,9 +365,53 @@ public sealed class StateTests : IDisposable
             Assert.False(File.Exists(requested));
     }
 
+    [Theory]
+    [InlineData("no-hash", "Skipped", 0)]
+    [InlineData("remote-replaced", "NeedsReview", 0)]
+    [InlineData("directory-conflict", "NeedsReview", 0)]
+    [InlineData("no-collision", "Delivered", 1)]
+    public void DownloadSkip_PreservesExistingFileAndRequiresRemoteIdentity(string scenario, string expected, int copies)
+    {
+        var root = directory.CreateSubdirectory("skip");
+        var nested = root.CreateSubdirectory("nested");
+        var existing = Path.Combine(nested.FullName, "photo.jpg");
+        if (scenario == "directory-conflict")
+            Directory.CreateDirectory(existing);
+        else if (scenario != "no-collision")
+            File.WriteAllText(existing, "existing");
+
+        var relay = new DownloadRelay(root.FullName, scenario);
+        var fingerprint = scenario == "no-hash" ? null :
+            new FileFingerprint(3, "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD");
+        var candidate = new DownloadCandidate("nested/photo.jpg", "file-id", fingerprint,
+            fingerprint is null ? IntegrityResult.Sha256Unavailable : IntegrityResult.Match);
+        var batch = new DownloadBatchPlan("123", "batch-id", [candidate]);
+        var key = new WorkKey(WorkOperation.Landing, "receive", batch.BatchId, candidate.RelativePath);
+        using (var initial = StateSession.TryOpen(directory.FullName)!)
+        {
+            Assert.Equal(expected, Land(initial.Store, relay, batch, candidate, DownloadCollisionPolicy.Skip).Status.ToString());
+            Assert.Equal(copies, relay.Copies);
+            if (scenario == "no-hash")
+                Assert.Equal(WorkStatus.Skipped, initial.Store.Find(key)!.Status);
+        }
+
+        if (scenario is "remote-replaced" or "no-hash")
+            Assert.Equal("existing", File.ReadAllText(existing));
+        using var reopened = StateSession.TryOpen(directory.FullName)!;
+        if (scenario == "no-hash")
+        {
+            File.Delete(existing);
+            Assert.Equal(DownloadLandingStatus.Skipped, Land(reopened.Store, relay, batch, candidate).Status);
+            Assert.False(File.Exists(existing));
+        }
+        Assert.Equal(copies, relay.Copies);
+        Assert.Equal(expected is "Skipped" or "Delivered",
+            reopened.Store.TryBegin(key with { Operation = WorkOperation.Cleanup }, "remote"));
+    }
+
     private static DownloadLandingResult Land(WorkStore store, IDownloadStagingRelay relay, DownloadBatchPlan batch,
-        DownloadCandidate candidate) =>
-        new DownloadLanding(store, relay).LandAsync("receive", batch, candidate, default).GetAwaiter().GetResult();
+        DownloadCandidate candidate, DownloadCollisionPolicy policy = DownloadCollisionPolicy.Rename) =>
+        new DownloadLanding(store, relay).LandAsync("receive", batch, candidate, default, policy).GetAwaiter().GetResult();
 
     private static DownloadStagingResult Stage(WorkStore store, IDownloadStagingRelay relay, DownloadBatchPlan batch,
         DownloadCandidate candidate) =>
@@ -397,7 +441,8 @@ public sealed class StateTests : IDisposable
         public Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken cancellationToken)
         {
             IReadOnlyList<RcItem> result = recurse
-                ? [new("nested/photo.jpg", 3, false, scenario == "remote-changed" && Copies > 0 ? "other-id" : "file-id",
+                ? [new("nested/photo.jpg", 3, false, scenario == "remote-replaced" || (scenario == "remote-changed" && Copies > 0)
+                    ? "other-id" : "file-id", scenario == "no-hash" ? null :
                     new() { ["sha256"] = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD" })]
                 : [new("123_done", 0, true, "batch-id", null)];
             return Task.FromResult(result);

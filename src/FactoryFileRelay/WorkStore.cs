@@ -52,6 +52,20 @@ internal sealed class WorkStore(SqliteConnection connection)
     // Landing intents carry the selected target information. Cleanup uses the same relay key.
     public bool TryBegin(WorkKey key, string intent) => TryBegin(key, intent, null);
 
+    public bool TryRecordLandingSkip(WorkKey key, string intent)
+    {
+        if (key.Operation != WorkOperation.Landing)
+            throw new ArgumentException("Skip requires a landing key.", nameof(key));
+        ArgumentException.ThrowIfNullOrWhiteSpace(intent);
+        using var command = ForKey(key, """
+            INSERT INTO work (operation, task_id, batch_id, relative_path, intent, status)
+            VALUES ($operation, $task, $batch, $path, $intent, 'Skipped')
+            ON CONFLICT (operation, task_id, batch_id, relative_path) DO NOTHING
+            """);
+        command.Parameters.AddWithValue("$intent", intent);
+        return command.ExecuteNonQuery() == 1;
+    }
+
     private bool TryBegin(WorkKey key, string intent, SqliteTransaction? transaction)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(intent);
