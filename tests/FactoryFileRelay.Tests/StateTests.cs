@@ -499,6 +499,32 @@ public sealed class StateTests : IDisposable
         Assert.Empty(RunCycle(restarted.Store, relay).AwaitingCleanup);
     }
 
+    [Fact]
+    public void DownloadOnce_ReportsPartialFailureWithoutLoggingPathsAndRespectsLock()
+    {
+        var incoming = directory.CreateSubdirectory("incoming");
+        var stateDirectory = directory.CreateSubdirectory("state");
+        var relay = new CycleRelay(incoming.FullName);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(4, DownloadOnceCommand.RunWithState(stateDirectory.FullName, output, error, store => RunCycle(store, relay)));
+        Assert.Empty(error.ToString());
+        using var document = System.Text.Json.JsonDocument.Parse(output.ToString());
+        Assert.Equal(1, document.RootElement.GetProperty("delivered").GetInt32());
+        Assert.Equal(1, document.RootElement.GetProperty("incomplete").GetInt32());
+        Assert.Equal(1, document.RootElement.GetProperty("awaitingCleanup").GetInt32());
+        Assert.Equal(1, document.RootElement.GetProperty("reasons").GetProperty("Unavailable").GetInt32());
+        Assert.DoesNotContain(".jpg", output.ToString());
+        Assert.DoesNotContain(directory.FullName, output.ToString());
+
+        using var locked = StateSession.TryOpen(stateDirectory.FullName)!;
+        Assert.Equal(3, CliApplication.Run(["download-once", "http://127.0.0.1:5572", "drive:relay/a", "receive",
+            incoming.FullName, stateDirectory.FullName], TextWriter.Null, error));
+        Assert.Contains("worker is running", error.ToString());
+        Assert.Equal(2, CliApplication.Run(["download-once", "http://127.0.0.1:5572", "drive:relay/a", "receive",
+            directory.FullName, stateDirectory.FullName], TextWriter.Null, TextWriter.Null));
+    }
+
     private static DownloadCycleResult RunCycle(WorkStore store, IDownloadStagingRelay relay) =>
         new DownloadCycle(store, relay).RunAsync("receive", DownloadCollisionPolicy.Rename, default).GetAwaiter().GetResult();
 

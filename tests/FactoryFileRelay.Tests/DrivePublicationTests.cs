@@ -105,6 +105,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
         try
         {
             var incoming = fixture.CreateSubdirectory("incoming");
+            var stateDirectory = fixture.CreateSubdirectory("state");
             using var relay = new RcloneDownloadRelay(endpoint, user, password, scope, incoming.FullName);
             using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
             {
@@ -123,10 +124,19 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             var batch = Assert.Single(await new DownloadBatchPlanner(relay).DiscoverAsync(default));
             var candidate = Assert.Single(batch.Files);
             Assert.Equal(path, candidate.RelativePath);
-            Assert.Equal(DownloadLandingStatus.Delivered, Land(fixture.FullName, relay, batch, candidate).Status);
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            Assert.Equal(0, CliApplication.Run(["download-once", endpoint.AbsoluteUri, scope, "drive-test",
+                incoming.FullName, stateDirectory.FullName], stdout, stderr));
+            Assert.Empty(stderr.ToString());
+            using (var summary = System.Text.Json.JsonDocument.Parse(stdout.ToString()))
+            {
+                Assert.Equal(1, summary.RootElement.GetProperty("delivered").GetInt32());
+                Assert.Equal(1, summary.RootElement.GetProperty("awaitingCleanup").GetInt32());
+            }
             Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(incoming.FullName, path)));
             Assert.Empty(Directory.GetFiles(incoming.FullName, "*.tmp", SearchOption.AllDirectories));
-            using (var state = StateSession.TryOpen(fixture.FullName)!)
+            using (var state = StateSession.TryOpen(stateDirectory.FullName)!)
                 Assert.Equal(WorkStatus.Completed, state.Store.Find(new(WorkOperation.Landing, "drive-test", batch.BatchId, path))!.Status);
             Assert.Equal(candidate.ObjectId, Assert.Single((await new DownloadBatchPlanner(relay).DiscoverAsync(default)).Single().Files).ObjectId);
 
@@ -144,13 +154,6 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
         {
             fixture.Delete(recursive: true);
         }
-    }
-
-    private static DownloadLandingResult Land(string directory, IDownloadStagingRelay relay, DownloadBatchPlan batch,
-        DownloadCandidate candidate)
-    {
-        using var state = StateSession.TryOpen(directory)!;
-        return new DownloadLanding(state.Store, relay).LandAsync("drive-test", batch, candidate, default).GetAwaiter().GetResult();
     }
 
     // The named mutex must be released by the thread that acquired it.

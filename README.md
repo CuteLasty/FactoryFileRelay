@@ -46,6 +46,14 @@ dotnet test --filter FullyQualifiedName~DrivePublicationTests
 
 只驗證真實 RC 下載到本機，可使用 `dotnet test --filter FullyQualifiedName~VerifiedDownloadLandsInTheBoundLocalDirectory`。此案例會在隔離目錄建立一次性合成批次，並於驗收後清理。
 
+提供相同的 RC 驗證環境變數後，可執行單輪下載：
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- download-once http://127.0.0.1:5572/ drive:relay-test receive-a path/to/incoming path/to/state rename
+```
+
+目的地與狀態目錄須預先建立且互不包含。保留同一個任務 ID 與狀態目錄以供後續執行。最後一個參數可為 `rename`（預設）、`skip` 或 `overwrite`。命令輸出 JSON 計數與失敗分類，並回報待清理數量。結束碼為 `0`（輪次完成）、`2`（設定或執行無法繼續）、`3`（工作鎖已持有）或 `4`（發現失敗或有檔案未完成）。中繼刪除由後續流程負責。
+
 - [專案需求與驗收](docs/requirements.md)
 - [傳輸任務需求](docs/components/transfer/requirements.md)
 - [執行與維運需求](docs/components/operations/requirements.md)

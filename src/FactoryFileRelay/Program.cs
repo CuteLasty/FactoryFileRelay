@@ -28,9 +28,12 @@ public static class CliApplication
         if (args is ["rc-probe", var endpoint, var remote])
             return ProbeRc(endpoint, remote, output, error);
 
+        if (args[0] == "download-once")
+            return DownloadOnceCommand.Run(args, output, error);
+
         if (args is not ["scan", var configPath])
         {
-            error.WriteLine("Usage: FactoryFileRelay scan <config.yaml> | state-check <local-state-directory> [--hold] | rc-probe <loopback-url> <remote:folder>");
+            error.WriteLine("Usage: FactoryFileRelay scan <config.yaml> | state-check <local-state-directory> [--hold] | rc-probe <loopback-url> <remote:folder> | download-once");
             return 2;
         }
 
