@@ -38,6 +38,12 @@ dotnet run --project src/FactoryFileRelay -- upload-once http://127.0.0.1:5572/ 
 
 來源預設保留。要啟用刪除，在指定任務設定 `deleteSourceAfterPublish: true`。此設定也適用同一來源和 Drive 範圍內，已確認發布但尚未清理的歷史批次。清理會保留已變動的來源，並可在下次 `upload-once` 接續。避免其他程式寫入來源子目錄中的 `.factoryfilerelay-cleanup`。回傳碼 `4` 時，查看輸出的 `sourceCleanup`，以辨識待查或暫時無法清理的成員。
 
+要在前景週期執行指定上傳任務，可用 `upload-watch`。第一輪立即執行，後續每輪完成後等待指定秒數（1 至 86400），逐輪輸出與 `upload-once` 相同的 JSON 摘要。互動執行按 Ctrl+C 停止；由程序監督時可在重導標準輸入後使用 `--stop-on-eof`。
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- upload-watch http://127.0.0.1:5572/ path/to/scan.yaml path/to/state product-a 60
+```
+
 將 [範例設定](examples/scan.yaml) 複製至你的設定目錄，調整各任務的來源與 Drive 目錄，再從儲存庫根目錄執行：
 
 ```powershell

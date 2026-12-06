@@ -16,7 +16,7 @@ public sealed class ReceiveScheduleTests
         using var output = new StringWriter();
         var config = new ReceiveConfiguration { Tasks = [new ReceiveTask { TaskId = "receive" }] };
         var interval = TimeSpan.FromSeconds(15);
-        var schedule = ReceiveSchedule.RunAsync(interval, clock, Round, cancellation.Token);
+        var schedule = WorkerSchedule.RunAsync(interval, clock, Round, cancellation.Token);
         Assert.False(clock.Pending.Reader.TryRead(out _));
         Assert.Equal(1, count);
 
@@ -57,7 +57,7 @@ public sealed class ReceiveScheduleTests
         using var cancellation = new CancellationTokenSource();
         var config = new ReceiveConfiguration { Tasks = [new() { TaskId = "one" }, new() { TaskId = "two" }] };
         var visited = new List<string>();
-        var schedule = ReceiveSchedule.RunAsync(TimeSpan.FromSeconds(1), clock, token =>
+        var schedule = WorkerSchedule.RunAsync(TimeSpan.FromSeconds(1), clock, token =>
             DownloadOnceCommand.RunTasksAsync(config, TextWriter.Null, (task, _) =>
             {
                 visited.Add(task.TaskId);

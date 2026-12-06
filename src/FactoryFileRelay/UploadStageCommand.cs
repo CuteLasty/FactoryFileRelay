@@ -5,7 +5,22 @@ namespace FactoryFileRelay;
 
 internal static class UploadStageCommand
 {
-    public static int Run(string[] args, TextWriter output, TextWriter error, TimeProvider clock)
+    public static int Watch(string[] args, TextWriter output, TextWriter error, TimeProvider clock)
+    {
+        if (args.Length is not (6 or 7) || (args.Length == 7 && args[6] != "--stop-on-eof") ||
+            !int.TryParse(args[5], System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 86400)
+        {
+            error.WriteLine("Usage: FactoryFileRelay upload-watch <loopback-url> <scan.yaml> <state-directory> <task-id> <poll-seconds 1-86400> [--stop-on-eof]");
+            return 2;
+        }
+
+        return ForegroundWorker.Run(args.Length == 7, error,
+            token => Run(args[..5], output, error, clock, TimeSpan.FromSeconds(seconds), token));
+    }
+
+    public static int Run(string[] args, TextWriter output, TextWriter error, TimeProvider clock,
+        TimeSpan? interval = null, CancellationToken token = default)
     {
         if (args is not [_, var endpoint, var yaml, var directory, var taskId] ||
             !TaskIdentity.IsValid(taskId))
@@ -37,26 +52,18 @@ internal static class UploadStageCommand
             using var relay = new RcloneUploadRelay(new Uri(endpoint),
                 Environment.GetEnvironmentVariable("FFR_RC_USER") ?? "",
                 Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "", task.DriveFolder, task.SourceRoot);
-            if (args[0] == "upload-once")
+            if (args[0] is "upload-once" or "upload-watch")
             {
-                var result = new UploadCycle(state.Store, relay, clock).RunAsync(task, CancellationToken.None).GetAwaiter().GetResult();
-                output.WriteLine(JsonSerializer.Serialize(new
-                {
-                    taskId = task.TaskId, planning = result.Planning.ToString(), publishedFiles = result.PublishedFiles,
-                    sourceCleanup = result.SourceCleanup.Select(item => new
-                    {
-                        batchId = item.BatchId, relativePath = item.RelativePath, status = item.Status.ToString(),
-                    }),
-                    batches = result.Batches.Select(batch => new
-                    {
-                        batchId = batch.BatchId, members = batch.Members, resumed = batch.Resumed,
-                        status = batch.Publication?.Status.ToString(), transfer = batch.Publication?.Transfer?.Status.ToString(),
-                        failure = batch.Failure?.ToString(), remoteFailure = batch.RemoteFailure?.ToString(),
-                    }),
-                }));
-                return result.Planning is UploadPlanningStatus.Failed or UploadPlanningStatus.Deferred ||
-                    result.Batches.Any(batch => batch.Publication?.Status != BatchPublicationStatus.Published) ||
-                    result.SourceCleanup.Any(item => item.Status != SourceDeletionStatus.Completed) ? 4 : 0;
+                var cycle = new UploadCycle(state.Store, relay, clock);
+                async Task<int> Round(CancellationToken roundToken) =>
+                    Report(task.TaskId, await cycle.RunAsync(task, roundToken), output);
+
+                if (interval is null)
+                    return Round(token).GetAwaiter().GetResult();
+
+                // Keep the state lock on this thread until the scheduler and its active round have stopped.
+                WorkerSchedule.RunAsync(interval.Value, clock, Round, token).GetAwaiter().GetResult();
+                return 0;
             }
             var pending = state.Store.PendingUploadBatches(task.TaskId);
             if (pending.Any(batch => batch.SourceRoot != task.SourceRoot || batch.DriveFolder != task.DriveFolder))
@@ -79,12 +86,38 @@ internal static class UploadStageCommand
                 output.WriteLine(JsonSerializer.Serialize(new { taskId = task.TaskId, status = "NoCandidates" }));
             return incomplete ? 4 : 0;
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return 0;
+        }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
             ArgumentException or UriFormatException or NotSupportedException or InvalidOperationException or SqliteException or JsonException)
         {
-            error.WriteLine($"Upload staging stopped ({ex.GetType().Name}).");
+            error.WriteLine($"Upload stopped ({ex.GetType().Name}).");
             return 2;
         }
+    }
+
+    private static int Report(string taskId, UploadCycleResult result, TextWriter output)
+    {
+        output.WriteLine(JsonSerializer.Serialize(new
+        {
+            taskId, planning = result.Planning.ToString(), publishedFiles = result.PublishedFiles,
+            sourceCleanup = result.SourceCleanup.Select(item => new
+            {
+                batchId = item.BatchId, relativePath = item.RelativePath, status = item.Status.ToString(),
+            }),
+            batches = result.Batches.Select(batch => new
+            {
+                batchId = batch.BatchId, members = batch.Members, resumed = batch.Resumed,
+                status = batch.Publication?.Status.ToString(), transfer = batch.Publication?.Transfer?.Status.ToString(),
+                failure = batch.Failure?.ToString(), remoteFailure = batch.RemoteFailure?.ToString(),
+            }),
+        }));
+        output.Flush();
+        return result.Planning is UploadPlanningStatus.Failed or UploadPlanningStatus.Deferred ||
+            result.Batches.Any(batch => batch.Publication?.Status != BatchPublicationStatus.Published) ||
+            result.SourceCleanup.Any(item => item.Status != SourceDeletionStatus.Completed) ? 4 : 0;
     }
 
     private static (string Status, string? Integrity) StageBatch(WorkStore store, IUploadTransferRelay relay,

@@ -47,53 +47,7 @@ internal static class DownloadOnceCommand
             error.WriteLine("Usage: FactoryFileRelay download-watch <config.yaml> [--stop-on-eof]");
             return 2;
         }
-        var stopOnEof = args.Length == 3;
-        if (stopOnEof && !Console.IsInputRedirected)
-        {
-            error.WriteLine("--stop-on-eof requires redirected standard input.");
-            return 2;
-        }
-
-        using var stop = new CancellationTokenSource();
-        ConsoleCancelEventHandler handler = (_, eventArgs) =>
-        {
-            eventArgs.Cancel = true;
-            stop.Cancel();
-        };
-        Console.CancelKeyPress += handler;
-        try
-        {
-            if (stopOnEof)
-                _ = Task.Run(() => StopOnInputClose(stop));
-            return RunConfiguration(args[1], output, error, clock, stop.Token);
-        }
-        finally
-        {
-            Console.CancelKeyPress -= handler;
-        }
-    }
-
-    private static void StopOnInputClose(CancellationTokenSource stop)
-    {
-        using var input = Console.OpenStandardInput();
-        var buffer = new byte[256];
-        try
-        {
-            while (input.Read(buffer) != 0) { }
-        }
-        catch (IOException)
-        {
-            // A broken control pipe also ends the supervised worker.
-        }
-
-        try
-        {
-            stop.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-            // The worker already exited through another stop path.
-        }
+        return ForegroundWorker.Run(args.Length == 3, error, token => RunConfiguration(args[1], output, error, clock, token));
     }
 
     private static int RunConfiguration(string path, TextWriter output, TextWriter error,
@@ -118,7 +72,7 @@ internal static class DownloadOnceCommand
                 if (watchClock is null)
                     return Round(token).GetAwaiter().GetResult();
 
-                ReceiveSchedule.RunAsync(TimeSpan.FromSeconds(config.PollSeconds), watchClock, Round, token)
+                WorkerSchedule.RunAsync(TimeSpan.FromSeconds(config.PollSeconds), watchClock, Round, token)
                     .GetAwaiter().GetResult();
                 return 0;
             });

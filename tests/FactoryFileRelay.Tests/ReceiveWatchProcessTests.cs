@@ -11,6 +11,63 @@ namespace FactoryFileRelay.Tests;
 public sealed class ReceiveWatchProcessTests
 {
     [Fact]
+    public async Task UploadWatchRunsSuccessiveRoundsAndReleasesLockOnEof()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        var root = Directory.CreateTempSubdirectory("ffr-upload-watch-");
+        try
+        {
+            var state = root.CreateSubdirectory("state");
+            root.CreateSubdirectory("source");
+            var configuration = Path.Combine(root.FullName, "scan.yaml");
+            await File.WriteAllTextAsync(configuration, """
+                tasks:
+                  - taskId: upload
+                    sourceRoot: source
+                    driveFolder: fixture:relay
+                """, token);
+
+            using var worker = Start("upload-watch", "http://127.0.0.1:1/", configuration, state.FullName,
+                "upload", "1", "--stop-on-eof");
+            try
+            {
+                for (var round = 0; round < 2; round++)
+                {
+                    using var summary = JsonDocument.Parse(await ReadSummary(worker, token));
+                    Assert.Equal("upload", summary.RootElement.GetProperty("taskId").GetString());
+                    Assert.Equal("NoCandidates", summary.RootElement.GetProperty("planning").GetString());
+                }
+
+                using var contender = Start("upload-once", "http://127.0.0.1:1/", configuration, state.FullName, "upload");
+                await contender.WaitForExitAsync(token);
+                Assert.Equal(3, contender.ExitCode);
+
+                worker.StandardInput.Close();
+                await worker.WaitForExitAsync(token);
+                Assert.Equal(0, worker.ExitCode);
+                Assert.Empty(await worker.StandardError.ReadToEndAsync(token));
+            }
+            finally
+            {
+                if (!worker.HasExited)
+                {
+                    worker.Kill();
+                    await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                }
+            }
+
+            using var successor = Start("upload-once", "http://127.0.0.1:1/", configuration, state.FullName, "upload");
+            await successor.WaitForExitAsync(token);
+            Assert.Equal(0, successor.ExitCode);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task WatchRecoversLoopbackConnectionAndReleasesLockOnEof()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));

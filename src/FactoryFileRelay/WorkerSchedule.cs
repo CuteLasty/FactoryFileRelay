@@ -1,6 +1,6 @@
 namespace FactoryFileRelay;
 
-internal static class ReceiveSchedule
+internal static class WorkerSchedule
 {
     public static async Task RunAsync(TimeSpan interval, TimeProvider clock,
         Func<CancellationToken, Task> runRound, CancellationToken token)
