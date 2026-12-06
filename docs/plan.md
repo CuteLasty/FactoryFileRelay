@@ -88,7 +88,7 @@
 
 ## 7. 持續運行、重試與日誌
 
-**狀態：兩端前景週期、受控並行、本機輪替日誌及 Service 帳號預檢入口已驗收，接收輪次的選用自動清理已通過隔離 Drive 驗收。** 實際 Service 啟停與部署帳號驗收待接入。
+**狀態：兩端前景週期、受控並行、本機輪替日誌及 Service 帳號預檢入口已驗收，接收輪次的選用自動清理已通過隔離 Drive 驗收。** Windows Service 宿主已接入並通過離線生命週期驗收，實際 SCM 啟停與部署帳號驗收待進行。
 
 - **Goal**：把兩端已驗證流程接入週期執行，完成受控並行、RC 自動恢復與 Rolling Log。
 - **Files expected to change**：`src/` Host、任務執行器及日誌轉接，`tests/` 排程、重試及日誌測試，`README.md`、`docs/progress.md`。

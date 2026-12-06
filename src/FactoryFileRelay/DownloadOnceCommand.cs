@@ -50,7 +50,7 @@ internal static class DownloadOnceCommand
         return ForegroundWorker.Run(args.Length == 3, error, token => RunConfiguration(args[1], output, error, clock, token));
     }
 
-    private static int RunConfiguration(string path, TextWriter output, TextWriter error,
+    internal static int RunConfiguration(string path, TextWriter output, TextWriter error,
         TimeProvider? watchClock = null, CancellationToken token = default)
     {
         try

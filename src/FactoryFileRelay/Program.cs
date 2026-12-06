@@ -40,6 +40,9 @@ public static class CliApplication
         if (args[0] == "service-check")
             return ServiceCheckCommand.Run(args, output, error);
 
+        if (args[0] == "windows-service")
+            return WindowsServiceCommand.Run(args, output, error, clock);
+
         if (args[0] == "reset-discovery-retry")
             return ResetDiscoveryRetryCommand.Run(args, output, error);
 

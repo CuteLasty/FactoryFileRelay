@@ -5,7 +5,8 @@ namespace FactoryFileRelay;
 
 internal static class UploadStageCommand
 {
-    public static int WatchAll(string[] args, TextWriter output, TextWriter error, TimeProvider clock)
+    public static int WatchAll(string[] args, TextWriter output, TextWriter error, TimeProvider clock,
+        CancellationToken? serviceStop = null)
     {
         if (args.Length is not (6 or 7) || (args.Length == 7 && args[6] != "--stop-on-eof") ||
             !TryReadNumber(args[4], 86400, out var seconds) || !TryReadNumber(args[5], 32, out var parallelism))
@@ -14,7 +15,9 @@ internal static class UploadStageCommand
             return 2;
         }
 
-        return ForegroundWorker.Run(args.Length == 7, error, token =>
+        return serviceStop is { } stop ? RunRounds(stop) : ForegroundWorker.Run(args.Length == 7, error, RunRounds);
+
+        int RunRounds(CancellationToken token)
         {
             try
             {
@@ -70,7 +73,7 @@ internal static class UploadStageCommand
                 error.WriteLine($"Upload stopped ({ex.GetType().Name}).");
                 return 2;
             }
-        });
+        }
     }
 
     internal sealed record RoundResult(UploadCycleResult? Result, string? Failure, DateTimeOffset At, TimeSpan Elapsed);
@@ -97,7 +100,8 @@ internal static class UploadStageCommand
             }, token);
     }
 
-    public static int Watch(string[] args, TextWriter output, TextWriter error, TimeProvider clock)
+    public static int Watch(string[] args, TextWriter output, TextWriter error, TimeProvider clock,
+        CancellationToken? serviceStop = null)
     {
         if (args.Length is not (6 or 7) || (args.Length == 7 && args[6] != "--stop-on-eof") ||
             !TryReadNumber(args[5], 86400, out var seconds))
@@ -106,8 +110,10 @@ internal static class UploadStageCommand
             return 2;
         }
 
-        return ForegroundWorker.Run(args.Length == 7, error,
-            token => Run(args[..5], output, error, clock, TimeSpan.FromSeconds(seconds), token));
+        return serviceStop is { } stop ? RunRounds(stop) : ForegroundWorker.Run(args.Length == 7, error, RunRounds);
+
+        int RunRounds(CancellationToken token) =>
+            Run(args[..5], output, error, clock, TimeSpan.FromSeconds(seconds), token);
     }
 
     public static int Run(string[] args, TextWriter output, TextWriter error, TimeProvider clock,

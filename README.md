@@ -14,6 +14,16 @@ dotnet test
 dotnet run --project src/FactoryFileRelay
 ```
 
+### Windows Service 入口
+
+SCM 的執行命令使用 `windows-service <service-name> <watch-command> ...`，服務名稱須與 SCM 設定一致。支援 `download-watch`、`upload-watch` 與 `upload-watch-all`，沿用前景命令的參數，設定檔及命令列指定的狀態目錄須用絕對路徑。
+
+```powershell
+& 'C:\Relay\FactoryFileRelay.exe' windows-service RelayReceive download-watch 'C:\Relay\config\receive.yaml'
+```
+
+服務帳號沿用既有 RC 與 Drive 憑證設定。使用 YAML 的 `rollingLog` 可保留無主控台環境下的傳輸摘要。實際 SCM 註冊及服務帳號驗收由部署環境處理。
+
 ### Service 帳號預檢
 
 以預定的服務帳號執行以下命令，沿用既有的 `FFR_RC_USER` 與 `FFR_RC_PASSWORD`。預檢需要已初始化的狀態目錄，並取得與前景程序相同的工作鎖。
