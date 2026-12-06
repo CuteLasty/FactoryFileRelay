@@ -35,6 +35,101 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
     private const string Member = "synthetic.bin";
 
     [IsolatedRcloneProcessFact]
+    public async Task StoppingDedicatedRcloneDuringDownloadPreservesUnverifiedStaging()
+    {
+        const int size = 8 * 1024 * 1024;
+        var root = Required("FFR_DRIVE_TEST_ROOT");
+        var container = "ffr-rc-download-" + Guid.NewGuid().ToString("N");
+        var scope = root + (root.EndsWith(':') ? "" : "/") + container;
+        var fixture = Directory.CreateTempSubdirectory("ffr-rc-download-");
+        var source = fixture.CreateSubdirectory("source").FullName;
+        var incoming = fixture.CreateSubdirectory("incoming").FullName;
+        var uploadState = fixture.CreateSubdirectory("upload-state").FullName;
+        var receiveState = fixture.CreateSubdirectory("receive-state").FullName;
+        const string receiveTask = "interrupted-receive";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var token = timeout.Token;
+        await using var server = new DedicatedRc(Required("FFR_DRIVE_TEST_RCLONE_EXE"));
+        using var remote = new RcloneRc(server.Endpoint, server.User, server.Password, scope);
+        var created = false;
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(source, Member), RandomBytes(size), token);
+            await server.StartAsync("off", token);
+            await server.CallAsync("operations/mkdir", new { fs = root, remote = container }, token);
+            created = true;
+            var task = new ScanTask { TaskId = "fixture-upload", SourceRoot = source, DriveFolder = scope, WaitMinutes = 0 };
+            string batchId;
+            using (var upload = new RcloneUploadRelay(server.Endpoint, server.User, server.Password, scope, source))
+            using (var state = StateSession.TryOpen(uploadState)!)
+            {
+                var seeded = RunUpload(state.Store, upload, task, token);
+                Assert.Equal(1, seeded.PublishedFiles);
+                batchId = Assert.Single(seeded.Batches).BatchId;
+            }
+            await server.CallAsync("core/bwlimit", new { rate = "256k" }, token);
+
+            using (var relay = new RcloneDownloadRelay(server.Endpoint, server.User, server.Password, scope, incoming))
+            {
+                var active = Task.Run(() => RunReceive(receiveState, relay, receiveTask, token), token);
+                try
+                {
+                    var transferred = await server.WaitForPartialTransferAsync(size, active, token);
+                    output.WriteLine($"Stopped rclone during download after RC reported {transferred} of {size} bytes.");
+                    await server.StopAsync();
+                }
+                catch (InvalidOperationException ex) when (active.IsCompletedSuccessfully)
+                {
+                    throw new InvalidOperationException("Download did not reach active transfer: " +
+                        JsonSerializer.Serialize(await active), ex);
+                }
+                finally
+                {
+                    if (!active.IsCompleted)
+                        await server.StopAsync();
+                }
+                var interrupted = await active.WaitAsync(token);
+                Assert.Equal(DownloadStagingStatus.OutcomeUnknown, Assert.Single(interrupted.Files).Landing!.StagingStatus);
+            }
+
+            await server.StartAsync("off", token);
+            var landingKey = new WorkKey(WorkOperation.Landing, receiveTask, batchId, Member);
+            var before = ReadPendingLanding(receiveState, landingKey);
+            var partials = Directory.EnumerateFiles(incoming).ToArray();
+            using var observer = new WriteObserver(scope, observeDownloads: true);
+            using var recovery = new RcloneDownloadRelay(server.Endpoint, server.User, server.Password, scope, incoming,
+                handler: observer);
+            var recovered = RunReceive(receiveState, recovery, receiveTask, token);
+            var recoveredFile = Assert.Single(recovered.Files);
+            Assert.Equal(batchId, recoveredFile.BatchId);
+            Assert.Equal(DownloadLandingStatus.StagingBlocked, recoveredFile.Landing!.Status);
+            Assert.Contains(recoveredFile.Landing.StagingStatus,
+                new DownloadStagingStatus?[] { DownloadStagingStatus.OutcomeUnknown, DownloadStagingStatus.IntegrityFailed });
+            Assert.Equal(before, ReadPendingLanding(receiveState, landingKey));
+            Assert.Empty(observer.Writes);
+            Assert.Empty(recovered.AwaitingCleanup);
+            Assert.False(File.Exists(Path.Combine(incoming, Member)));
+            Assert.Equal(partials.Order(StringComparer.Ordinal), Directory.EnumerateFiles(incoming).Order(StringComparer.Ordinal));
+            var remoteEntries = await remote.ListPublicationAsync(batchId, true, token);
+            Assert.Single(remoteEntries, item => item.Path == Member && item.Size == size);
+            Assert.NotNull(BatchCompletion.FindMarker(remoteEntries));
+            output.WriteLine($"Local temporary artifacts preserved: {partials.Length}.");
+        }
+        finally
+        {
+            try
+            {
+                if (created)
+                    await RemoveFixtureAsync(server, remote, root, container);
+            }
+            finally
+            {
+                fixture.Delete(recursive: true);
+            }
+        }
+    }
+
+    [IsolatedRcloneProcessFact]
     public async Task StoppingDedicatedRcloneDuringUploadLeavesUnconfirmedBatchForReadOnlyRecovery()
     {
         const int size = 8 * 1024 * 1024;
@@ -109,19 +204,7 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
             try
             {
                 if (created)
-                {
-                    if (!server.Running)
-                    {
-                        using var cleanupTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                        await server.StartAsync("off", cleanupTimeout.Token);
-                    }
-                    var entries = await remote.ListPublicationAsync("", true, default);
-                    foreach (var file in entries.Where(item => !item.IsDir))
-                        await CallAsync("operations/deletefile", $"{container}/{file.Path}", default);
-                    foreach (var folder in entries.Where(item => item.IsDir).OrderByDescending(item => item.Path.Length))
-                        await CallAsync("operations/rmdir", $"{container}/{folder.Path}", default);
-                    await CallAsync("operations/rmdir", container, default);
-                }
+                    await RemoveFixtureAsync(server, remote, root, container);
             }
             finally
             {
@@ -138,6 +221,41 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
 
     private static byte[] RandomBytes(int length) =>
         System.Security.Cryptography.RandomNumberGenerator.GetBytes(length);
+
+    private static UploadCycleResult RunUpload(WorkStore store, RcloneUploadRelay relay, ScanTask task, CancellationToken token) =>
+        new UploadCycle(store, relay, TimeProvider.System).RunAsync(task, token).GetAwaiter().GetResult();
+
+    private static DownloadCycleResult RunReceive(string statePath, RcloneDownloadRelay relay, string taskId, CancellationToken token)
+    {
+        using var state = StateSession.TryOpen(statePath)!;
+        return new DownloadCycle(state.Store, relay).RunAsync(taskId, DownloadCollisionPolicy.Rename, token)
+            .GetAwaiter().GetResult();
+    }
+
+    private static WorkRecord ReadPendingLanding(string statePath, WorkKey key)
+    {
+        using var state = StateSession.TryOpen(statePath)!;
+        var record = state.Store.Find(key);
+        Assert.NotNull(record);
+        Assert.Equal(WorkStatus.Pending, record.Status);
+        Assert.Null(state.Store.Find(key with { Operation = WorkOperation.LandingRename }));
+        Assert.Null(state.Store.Find(key with { Operation = WorkOperation.Cleanup }));
+        return record;
+    }
+
+    private static async Task RemoveFixtureAsync(DedicatedRc server, RcloneRc remote, string root, string container)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = timeout.Token;
+        if (!server.Running)
+            await server.StartAsync("off", token);
+        var entries = await remote.ListPublicationAsync("", true, token);
+        foreach (var file in entries.Where(item => !item.IsDir))
+            await server.CallAsync("operations/deletefile", new { fs = root, remote = $"{container}/{file.Path}" }, token);
+        foreach (var folder in entries.Where(item => item.IsDir).OrderByDescending(item => item.Path.Length))
+            await server.CallAsync("operations/rmdir", new { fs = root, remote = $"{container}/{folder.Path}" }, token);
+        await server.CallAsync("operations/rmdir", new { fs = root, remote = container }, token);
+    }
 
     private sealed class DedicatedRc : IAsyncDisposable
     {
@@ -166,6 +284,12 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
         public string Password { get; } = Guid.NewGuid().ToString("N");
         public HttpClient Client { get; }
         public bool Running => process is not null && !process.HasExited;
+
+        public async Task CallAsync(string operation, object payload, CancellationToken token)
+        {
+            using var response = await Client.PostAsJsonAsync(operation, payload, token);
+            Assert.True(response.IsSuccessStatusCode, $"RC {operation} returned HTTP {(int)response.StatusCode}.");
+        }
 
         public async Task StartAsync(string limit, CancellationToken token)
         {
@@ -210,8 +334,9 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
                 {
                     foreach (var transfer in transfers.EnumerateArray())
                     {
-                        var bytes = transfer.GetProperty("bytes").GetInt64();
-                        if (bytes > 0 && bytes < size && transfer.GetProperty("size").GetInt64() == size)
+                        if (transfer.TryGetProperty("bytes", out var count) && count.TryGetInt64(out var bytes) &&
+                            bytes > 0 && bytes < size && transfer.TryGetProperty("size", out var total) &&
+                            total.TryGetInt32(out var reportedSize) && reportedSize == size)
                             return bytes;
                     }
                 }
@@ -364,7 +489,7 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
     }
 
     private sealed class WriteObserver(string scope, string? interruptedFile = null, bool applyWrite = true,
-        CancellationTokenSource? interrupt = null)
+        CancellationTokenSource? interrupt = null, bool observeDownloads = false)
         : DelegatingHandler(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
     {
         public List<string> Writes { get; } = [];
@@ -375,8 +500,11 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
             if (request.RequestUri?.AbsolutePath != "/operations/copyfile" || request.Content is null)
                 return await base.SendAsync(request, token);
             using var payload = JsonDocument.Parse(await request.Content.ReadAsStringAsync(token));
-            var destination = payload.RootElement.GetProperty("dstFs");
-            if (destination.ValueKind != JsonValueKind.String || destination.GetString() != scope)
+            var scopedRemote = payload.RootElement.GetProperty(observeDownloads ? "srcFs" : "dstFs");
+            if (scopedRemote.ValueKind != JsonValueKind.String || scopedRemote.GetString() != scope)
+                return await base.SendAsync(request, token);
+            if (observeDownloads && !payload.RootElement.GetProperty("srcRemote").GetString()!
+                    .EndsWith("/" + Member, StringComparison.Ordinal))
                 return await base.SendAsync(request, token);
 
             var path = payload.RootElement.GetProperty("dstRemote").GetString()!;

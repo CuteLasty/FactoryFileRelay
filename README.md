@@ -20,6 +20,8 @@ dotnet run --project src/FactoryFileRelay
 
 `StoppingDedicatedRcloneDuringUploadLeavesUnconfirmedBatchForReadOnlyRecovery` 需要隔離 Drive 根目錄及 `FFR_DRIVE_TEST_RCLONE_EXE`（rclone 的絕對路徑）。測試自行啟動專用 loopback RC，確認傳輸已有部分進度後，只停止並重啟該測試程序，再核對原批次與清理測試資料。
 
+下載方向可用 `StoppingDedicatedRcloneDuringDownloadPreservesUnverifiedStaging`，使用相同環境。它以已發布的合成檔啟動下載，在部分傳輸時停止專用 RC，再確認重啟後沒有正式落地、重送下載或排入中繼清理。
+
 ### Windows Service 入口
 
 SCM 的執行命令使用 `windows-service <service-name> <watch-command> ...`，服務名稱須與 SCM 設定一致。支援 `download-watch`、`upload-watch` 與 `upload-watch-all`，沿用前景命令的參數，設定檔及命令列指定的狀態目錄須用絕對路徑。
