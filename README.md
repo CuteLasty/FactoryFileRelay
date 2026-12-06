@@ -22,6 +22,14 @@ dotnet run --project src/FactoryFileRelay -- upload-status path/to/scan.yaml pat
 
 摘要提供批次 ID、階段及已驗證、未確認、未開始的成員數。若顯示 `PublicationUnconfirmed`，應先對帳再決定後續操作；`ScopeChanged` 表示目前設定與保存的批次範圍不同。此命令使用唯讀 SQLite 並共用工作鎖，沒有 RC 呼叫。
 
+可在隔離環境以 `upload-stage-once` 暫存上傳。沿用 RC 驗證環境變數，來源目錄與既有狀態目錄須互不包含。
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- upload-stage-once http://127.0.0.1:5572/ path/to/scan.yaml path/to/state product-a
+```
+
+此命令會規劃或沿用原批次，回報逐檔驗證後的批次狀態。批次維持原名，來源保留。結束碼 `0` 為已驗證或無候選，`2` 為設定或執行錯誤，`3` 為鎖已占用，`4` 為有批次未驗證或須發布對帳。
+
 將 [範例設定](examples/scan.yaml) 複製至你的設定目錄，調整各任務的來源與 Drive 目錄，再從儲存庫根目錄執行：
 
 ```powershell

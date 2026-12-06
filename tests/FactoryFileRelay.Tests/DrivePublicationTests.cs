@@ -291,8 +291,19 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-1));
             using var relay = new RcloneUploadRelay(endpoint, user, password, scope, source.FullName);
             await Call("operations/mkdir", new { fs = root, remote = container });
-            var task = new ScanTask { TaskId = "drive-upload-test", SourceRoot = source.FullName, DriveFolder = scope, WaitMinutes = 0 };
-            var batch = VerifyUpload(fixture.FullName, task, relay, expectedHash, payload.Length);
+            var stateDirectory = fixture.CreateSubdirectory("state").FullName;
+            var yaml = Path.Combine(fixture.FullName, "scan.yaml");
+            await File.WriteAllTextAsync(yaml, $"""
+                tasks:
+                  - taskId: drive-upload-test
+                    sourceRoot: source
+                    driveFolder: {scope}
+                    waitMinutes: 0
+                """);
+            var batch = RunStaging();
+            Assert.Equal(batch, RunStaging());
+            using (var state = StateSession.TryOpen(stateDirectory)!)
+                Assert.Null(state.Store.Find(new(WorkOperation.Publication, "drive-upload-test", batch, "")));
 
             var directory = Assert.Single(await relay.ListPublicationAsync("", false, default));
             Assert.True(directory.IsDir);
@@ -307,6 +318,18 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                 await Call("operations/rmdir", new { fs = root, remote = folder });
             using var rootRelay = new RcloneRc(endpoint, user, password, root);
             Assert.DoesNotContain(await rootRelay.ListPublicationAsync("", false, default), item => item.Path == container);
+
+            string RunStaging()
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                Assert.Equal(0, CliApplication.Run(["upload-stage-once", endpoint.AbsoluteUri, yaml, stateDirectory,
+                    "drive-upload-test"], stdout, stderr));
+                Assert.Empty(stderr.ToString());
+                using var result = System.Text.Json.JsonDocument.Parse(stdout.ToString());
+                Assert.Equal("Verified", result.RootElement.GetProperty("status").GetString());
+                return result.RootElement.GetProperty("batchId").GetString()!;
+            }
         }
         finally
         {
@@ -318,17 +341,6 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             using var response = await http.PostAsJsonAsync(operation, arguments);
             Assert.True(response.IsSuccessStatusCode, $"RC {operation} returned HTTP {(int)response.StatusCode}.");
         }
-    }
-
-    private static string VerifyUpload(string stateDirectory, ScanTask task, IUploadTransferRelay relay, string hash, int size)
-    {
-        using var state = StateSession.TryOpen(stateDirectory)!;
-        var batch = new UploadBatchPlanner(state.Store, TimeProvider.System).Plan(task)!;
-        var result = new UploadBatchTransfer(state.Store, relay).VerifyAsync(task, batch.BatchId, default).GetAwaiter().GetResult();
-        Assert.Equal(UploadTransferStatus.Verified, result.Status);
-        Assert.Equal(new PublicationMember("nested/synthetic.bin", size, hash), Assert.Single(result.Members));
-        Assert.Null(state.Store.Find(new(WorkOperation.Publication, task.TaskId, batch.BatchId, "")));
-        return batch.BatchId;
     }
 
     // The named mutex must be released by the thread that acquired it.

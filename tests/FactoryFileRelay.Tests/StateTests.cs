@@ -1005,6 +1005,26 @@ public sealed class StateTests : IDisposable
         Assert.False(File.Exists(Path.Combine(directory.FullName, "relay.sqlite")));
     }
 
+    [Fact]
+    public void UploadStagingCommand_RejectsOverlappingStateAndRespectsWorkerLock()
+    {
+        var root = directory.CreateSubdirectory("stage");
+        var stateDirectory = directory.CreateSubdirectory("state");
+        var yaml = Path.Combine(directory.FullName, "scan.yaml");
+        File.WriteAllText(yaml, """
+            tasks:
+              - taskId: product
+                sourceRoot: stage
+                driveFolder: drive:relay/product
+            """);
+        Assert.Equal(2, CliApplication.Run(["upload-stage-once", "http://127.0.0.1:5572/", yaml, root.FullName, "product"],
+            TextWriter.Null, TextWriter.Null));
+        Assert.False(File.Exists(Path.Combine(root.FullName, "relay.sqlite")));
+        using var state = StateSession.TryOpen(stateDirectory.FullName)!;
+        Assert.Equal(3, CliApplication.Run(["upload-stage-once", "http://127.0.0.1:5572/", yaml, stateDirectory.FullName, "product"],
+            TextWriter.Null, TextWriter.Null));
+    }
+
     private static UploadCycleResult RunUploadCycle(WorkStore store, IUploadPublicationRelay relay, TimeProvider clock,
         ScanTask task) => new UploadCycle(store, relay, clock).RunAsync(task, default).GetAwaiter().GetResult();
 

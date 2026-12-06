@@ -40,6 +40,9 @@ public static class CliApplication
         if (args[0] == "upload-status")
             return UploadStatusCommand.Run(args, output, error);
 
+        if (args[0] == "upload-stage-once")
+            return UploadStageCommand.Run(args, output, error, clock);
+
         if (args is not ["scan", var configPath])
         {
             error.WriteLine("Usage: FactoryFileRelay scan <config.yaml> | state-check <local-state-directory> [--hold] | rc-probe <loopback-url> <remote:folder> | download-once");
