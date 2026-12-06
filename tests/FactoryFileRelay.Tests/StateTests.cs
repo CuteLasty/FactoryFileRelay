@@ -584,6 +584,72 @@ public sealed class StateTests : IDisposable
     }
 
     [Fact]
+    public void ServiceCheckVerifiesExistingStateAndReportsRemoteFailureWithoutPaths()
+    {
+        var yaml = WriteReceiveYaml("receive-b", "incoming-b", "drive:relay/b", "rename");
+        var config = ReceiveConfiguration.Load(yaml);
+        string[] args = ["service-check", "receive", yaml];
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(2, ServiceCheckCommand.Run(args, output, error));
+        var database = Path.Combine(config.StateDirectory, "relay.sqlite");
+        Assert.False(File.Exists(database));
+
+        using (var owner = StateSession.TryOpen(config.StateDirectory)!)
+            Assert.Equal(3, ServiceCheckCommand.Run(args, output, error));
+
+        var original = File.ReadAllBytes(database);
+        var scopes = new List<string>();
+        Assert.Equal(4, ServiceCheckCommand.Run(args, output, error, (_, scope) =>
+        {
+            scopes.Add(scope);
+            return scope == "drive:relay/b" ? Task.FromException(new RcException("list", RcFailure.Unavailable))
+                : Task.CompletedTask;
+        }));
+        Assert.Equal(new[] { "drive:relay/a", "drive:relay/b" }, scopes);
+        Assert.Contains("\"check\":\"stateWrite\"", output.ToString());
+        Assert.Contains("\"check\":\"remoteList\",\"taskId\":\"receive-b\",\"failure\":\"Unavailable\"", output.ToString());
+        Assert.DoesNotContain("drive:relay", output.ToString());
+        Assert.DoesNotContain(directory.FullName, output.ToString());
+        Assert.Equal(original, File.ReadAllBytes(database));
+        Assert.Empty(Directory.EnumerateFiles(directory.FullName, ".ffr-service-check-*", SearchOption.AllDirectories));
+        using var reopened = StateSession.TryOpen(config.StateDirectory);
+        Assert.NotNull(reopened);
+    }
+
+    [Fact]
+    public void UploadServiceCheckProbesSourceWriteOnlyForCleanupAndChecksConfiguredLog()
+    {
+        var stateDir = directory.CreateSubdirectory("state");
+        directory.CreateSubdirectory("keep");
+        directory.CreateSubdirectory("clean");
+        var yaml = Path.Combine(directory.FullName, "scan.yaml");
+        File.WriteAllText(yaml, """
+            rollingLog:
+              retainedFiles: 2
+            tasks:
+              - taskId: keep
+                sourceRoot: keep
+                driveFolder: drive:relay/keep
+              - taskId: clean
+                sourceRoot: clean
+                driveFolder: drive:relay/clean
+                deleteSourceAfterPublish: true
+            """);
+        using (StateSession.TryOpen(stateDir.FullName)!) { }
+        var protectedDirectory = stateDir.CreateSubdirectory("upload.log.jsonl");
+        using var output = new StringWriter();
+        Assert.Equal(4, ServiceCheckCommand.Run(
+            ["service-check", "upload", "http://127.0.0.1:5572/", yaml, stateDir.FullName],
+            output, TextWriter.Null, (_, _) => Task.CompletedTask));
+        Assert.DoesNotContain("\"check\":\"localWrite\",\"taskId\":\"keep\"", output.ToString());
+        Assert.Contains("\"check\":\"localWrite\",\"taskId\":\"clean\",\"failure\":null", output.ToString());
+        Assert.Contains("\"check\":\"logFiles\",\"taskId\":null,\"failure\":\"IOException\"", output.ToString());
+        Assert.True(Directory.Exists(protectedDirectory.FullName));
+        Assert.Empty(Directory.EnumerateFiles(directory.FullName, ".ffr-service-check-*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
     public void ParallelReceiveKeepsRetryStateAndSummariesIsolated()
     {
         var config = ReceiveConfiguration.Load(WriteReceiveYaml(

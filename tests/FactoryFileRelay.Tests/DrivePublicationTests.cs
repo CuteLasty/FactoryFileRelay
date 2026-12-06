@@ -215,6 +215,11 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                 File.SetLastWriteTimeUtc(landed, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
             }
             VerifyRound(0, 1);
+            using (var readiness = new StringWriter())
+            {
+                Assert.Equal(0, CliApplication.Run(["service-check", "receive", yamlPath], readiness, TextWriter.Null));
+                Assert.Contains("\"check\":\"remoteList\",\"taskId\":\"receive-b\",\"failure\":null", readiness.ToString());
+            }
             foreach (var (task, payload) in tasks)
             {
                 var target = Path.Combine(fixture.FullName, task);

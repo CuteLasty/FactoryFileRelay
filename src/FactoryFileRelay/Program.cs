@@ -34,6 +34,9 @@ public static class CliApplication
         if (args[0] == "download-watch")
             return DownloadOnceCommand.Watch(args, output, error, clock);
 
+        if (args[0] == "service-check")
+            return ServiceCheckCommand.Run(args, output, error);
+
         if (args[0] == "reset-discovery-retry")
             return ResetDiscoveryRetryCommand.Run(args, output, error);
 

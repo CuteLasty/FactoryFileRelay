@@ -201,7 +201,7 @@ internal static class UploadStageCommand
         int.TryParse(value, System.Globalization.NumberStyles.None,
             System.Globalization.CultureInfo.InvariantCulture, out parsed) && parsed >= 1 && parsed <= max;
 
-    private static string ValidateStateDirectory(ScanConfiguration config, string directory)
+    internal static string ValidateStateDirectory(ScanConfiguration config, string directory)
     {
         var stateDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         if (config.Tasks.Any(item => ScanConfiguration.Overlaps(item.SourceRoot, stateDirectory,

@@ -78,6 +78,19 @@ internal sealed class TransferRollingLog
         stream.Write(bytes);
     }
 
+    public void VerifyWritableFiles()
+    {
+        DownloadStaging.VerifyLocalRoot(directory);
+        for (var index = 0; index < TransferLogOptions.MaxRetainedFiles; index++)
+        {
+            var path = LogPath(index);
+            if (OrdinaryFileLength(path) is not null)
+            {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.Read);
+            }
+        }
+    }
+
     private string LogPath(int index) => Path.Combine(directory, index == 0 ? fileName :
         fileName + "." + index.ToString(CultureInfo.InvariantCulture));
 

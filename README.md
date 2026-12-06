@@ -14,6 +14,17 @@ dotnet test
 dotnet run --project src/FactoryFileRelay
 ```
 
+### Service 帳號預檢
+
+以預定的服務帳號執行以下命令，沿用既有的 `FFR_RC_USER` 與 `FFR_RC_PASSWORD`。預檢需要已初始化的狀態目錄，並取得與前景程序相同的工作鎖。
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- service-check receive path/to/receive.yaml
+dotnet run --project src/FactoryFileRelay -- service-check upload http://127.0.0.1:5572/ path/to/scan.yaml path/to/state
+```
+
+預檢測試本機必要目錄與既有日誌檔的存取，以及各任務的 Drive 目錄列舉。上傳僅在設定來源清理的任務測試來源目錄寫入。寫入探測使用關閉時即移除的暫存檔。結束碼 `0` 表示通過，`2` 表示無法啟動預檢，`3` 表示工作鎖占用，`4` 表示至少一項檢查失敗。Drive 寫入與 Service 啟停需另行驗收。
+
 上傳批次卡住時，可在停止工作程序後，查指定任務的既有 SQLite 狀態：
 
 ```powershell
