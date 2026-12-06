@@ -6,6 +6,7 @@ internal sealed class ReceiveConfiguration
     public string StateDirectory { get; set; } = "";
     public int PollSeconds { get; set; } = 60;
     public int MaxParallel { get; set; } = 1;
+    public bool CleanupAfterReceive { get; set; }
     public int DiscoveryMaxAttempts { get; set; }
     public int DiscoveryRetrySeconds { get; set; } = 60;
     public TransferLogOptions? RollingLog { get; set; }

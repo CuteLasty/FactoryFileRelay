@@ -7,7 +7,7 @@ internal static class ServiceCheckCommand
 {
     private sealed record TaskCheck(string Id, string LocalRoot, string Scope, bool NeedsLocalWrite);
     private sealed record Configuration(Uri Endpoint, string StateDirectory, TransferLogOptions? Log,
-        TransferLogRole Role, IReadOnlyList<TaskCheck> Tasks);
+        TransferLogRole Role, IReadOnlyList<TaskCheck> Tasks, bool CheckCleanupCredential = false);
 
     public static int Run(string[] args, TextWriter output, TextWriter error,
         Func<Uri, string, Task>? checkRemote = null)
@@ -31,7 +31,7 @@ internal static class ServiceCheckCommand
 
             int exit = 0;
             exit |= Check("stateWrite", null, () => VerifyDirectoryWrite(config.StateDirectory));
-            if (args is ["service-check", "receive", _, "--cleanup"])
+            if (config.CheckCleanupCredential || args is ["service-check", "receive", _, "--cleanup"])
                 exit |= Check("cleanupCredential", null, () =>
                     DriveAccessTokenSource.FromEnvironment()(CancellationToken.None).GetAwaiter().GetResult());
             if (config.Log is { } options)
@@ -85,7 +85,8 @@ internal static class ServiceCheckCommand
             var receive = ReceiveConfiguration.Load(args[2]);
             return new(new Uri(receive.RcEndpoint), receive.StateDirectory, receive.RollingLog,
                 TransferLogRole.Receive, receive.Tasks.Select(task =>
-                    new TaskCheck(task.TaskId, task.DestinationRoot, task.DriveFolder, true)).ToArray());
+                    new TaskCheck(task.TaskId, task.DestinationRoot, task.DriveFolder, true)).ToArray(),
+                receive.CleanupAfterReceive);
         }
 
         var upload = ScanConfiguration.Load(args[3]);

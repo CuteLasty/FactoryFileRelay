@@ -10,6 +10,9 @@ internal enum DriveTrashOutcome { Confirmed, Conflict, Unavailable, Unknown }
 
 internal sealed class DriveConditionalTrash(HttpClient client, Func<CancellationToken, Task<string>> accessToken)
 {
+    public static HttpClient CreateClient() =>
+        new(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false }) { Timeout = TimeSpan.FromSeconds(30) };
+
     public async Task<DriveTrashOutcome> TrashAsync(string objectId, string parentId, string name,
         CancellationToken token, string? expectedSha256 = null)
     {

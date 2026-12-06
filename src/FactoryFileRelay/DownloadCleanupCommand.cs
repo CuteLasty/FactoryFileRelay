@@ -28,53 +28,21 @@ internal static class DownloadCleanupCommand
                 return 3;
             }
 
-            using var api = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
-            {
-                Timeout = TimeSpan.FromSeconds(30),
-            };
+            using var api = DriveConditionalTrash.CreateClient();
             var trash = new DriveConditionalTrash(api, accessToken);
             using var relay = new RcloneDownloadRelay(new Uri(config.RcEndpoint),
                 Environment.GetEnvironmentVariable("FFR_RC_USER") ?? "", Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "",
                 task.DriveFolder, task.DestinationRoot, trash: trash);
 
-            var cleanup = new DownloadRelayCleanup(state.Store, relay);
-            var completed = 0;
-            var needsReview = 0;
-            var legacy = 0;
-            foreach (var landing in state.Store.LandingsAwaitingCleanup(task.TaskId))
-            {
-                var target = DownloadRelayCleanup.ReadTarget(landing);
-                if (target.Scope != relay.Scope)
-                    continue;
-                if (!target.CompletionMarker)
-                {
-                    legacy++;
-                    continue;
-                }
-                try
-                {
-                    var result = cleanup.CleanAsync(task.TaskId, target.BatchId, target.RelativePath, CancellationToken.None)
-                        .GetAwaiter().GetResult();
-                    if (result == RelayCleanupStatus.Completed)
-                        completed++;
-                    else
-                        needsReview++;
-                }
-                catch (RcException)
-                {
-                    needsReview++;
-                }
-            }
-            var finalized = args.Length == 4
-                ? new DownloadCompletionCleanup(state.Store, relay).RunAsync(task.TaskId, CancellationToken.None)
-                    .GetAwaiter().GetResult()
-                : (Completed: 0, NeedsReview: 0);
+            var result = new DownloadCleanupCycle(state.Store, relay).RunAsync(task.TaskId, args.Length == 4, CancellationToken.None)
+                .GetAwaiter().GetResult();
             output.WriteLine(JsonSerializer.Serialize(new
             {
-                taskId = task.TaskId, completed, needsReview, legacy,
-                finalizedBatches = finalized.Completed, finalizationNeedsReview = finalized.NeedsReview,
+                taskId = task.TaskId, completed = result.Completed, needsReview = result.NeedsReview, legacy = result.Legacy,
+                finalizedBatches = result.FinalizedBatches, finalizationNeedsReview = result.FinalizationNeedsReview,
+                finalizationFailure = result.FinalizationFailure?.ToString(),
             }));
-            return needsReview == 0 && finalized.NeedsReview == 0 ? 0 : 4;
+            return result.Incomplete ? 4 : 0;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
             or ArgumentException or UriFormatException or SqliteException or InvalidOperationException or JsonException)

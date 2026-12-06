@@ -12,6 +12,7 @@ internal sealed record DownloadCycleResult(IReadOnlyList<DownloadCycleFile> File
 {
     public int ReconciledCleanup { get; init; }
     public int BatchesReadyForCleanup { get; init; }
+    public DownloadCleanupResult? Cleanup { get; init; }
 }
 
 internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay,
@@ -91,6 +92,9 @@ internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay
         };
     }
 
-    private RelayCleanupTarget[] PendingCleanup(string taskId) => store.LandingsAwaitingCleanup(taskId)
-        .Select(DownloadRelayCleanup.ReadTarget).Where(target => target.Scope == relay.Scope).ToArray();
+    private RelayCleanupTarget[] PendingCleanup(string taskId) => PendingCleanup(store, taskId, relay.Scope);
+
+    internal static RelayCleanupTarget[] PendingCleanup(WorkStore store, string taskId, string scope) =>
+        store.LandingsAwaitingCleanup(taskId).Select(DownloadRelayCleanup.ReadTarget)
+            .Where(target => target.Scope == scope).ToArray();
 }

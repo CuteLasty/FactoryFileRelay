@@ -345,12 +345,14 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
 
             var useCleanupCli = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN")) ||
                 !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN_FILE"));
+            var useAutoCleanup = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN_FILE"));
             var receiveYaml = Path.Combine(fixture.FullName, "receive.yaml");
             if (useCleanupCli)
             {
                 await File.WriteAllTextAsync(receiveYaml, $"""
                     rcEndpoint: {endpoint.AbsoluteUri}
                     stateDirectory: receiving-state
+                    cleanupAfterReceive: {(useAutoCleanup ? "true" : "false")}
                     tasks:
                       - taskId: drive-receive-test
                         destinationRoot: incoming
@@ -362,10 +364,21 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                     credentialCheck, TextWriter.Null));
                 Assert.Contains("\"check\":\"cleanupCredential\",\"taskId\":null,\"failure\":null",
                     credentialCheck.ToString());
-                Assert.Equal(0, CliApplication.Run(["download-cleanup", receiveYaml, "drive-receive-test"],
-                    cleanupOutput, TextWriter.Null));
+                var cleanupArgs = useAutoCleanup ? new[] { "download-once", receiveYaml }
+                    : new[] { "download-cleanup", receiveYaml, "drive-receive-test" };
+                Assert.Equal(0, CliApplication.Run(cleanupArgs, cleanupOutput, TextWriter.Null));
                 using var cleanup = System.Text.Json.JsonDocument.Parse(cleanupOutput.ToString());
-                Assert.Equal(1, cleanup.RootElement.GetProperty("completed").GetInt32());
+                Assert.Equal(1, cleanup.RootElement.GetProperty(useAutoCleanup ? "cleanedFiles" : "completed").GetInt32());
+                if (useAutoCleanup)
+                {
+                    Assert.Equal(1, cleanup.RootElement.GetProperty("finalizedBatches").GetInt32());
+                    Assert.Equal(0, cleanup.RootElement.GetProperty("awaitingCleanup").GetInt32());
+                    using var autoRetry = new StringWriter();
+                    Assert.Equal(0, CliApplication.Run(cleanupArgs, autoRetry, TextWriter.Null));
+                    using var repeatedAuto = System.Text.Json.JsonDocument.Parse(autoRetry.ToString());
+                    Assert.Equal(0, repeatedAuto.RootElement.GetProperty("cleanedFiles").GetInt32());
+                    Assert.Equal(0, repeatedAuto.RootElement.GetProperty("finalizedBatches").GetInt32());
+                }
             }
             else
             {
@@ -386,7 +399,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                 Assert.Equal(useCleanupCli ? 0 : 1, recovered.RootElement.GetProperty("reconciledCleanup").GetInt32());
                 Assert.Equal(0, recovered.RootElement.GetProperty("awaitingCleanup").GetInt32());
                 Assert.Equal(0, recovered.RootElement.GetProperty("delivered").GetInt32());
-                Assert.Equal(1, recovered.RootElement.GetProperty("batchesReadyForCleanup").GetInt32());
+                Assert.Equal(useAutoCleanup ? 0 : 1, recovered.RootElement.GetProperty("batchesReadyForCleanup").GetInt32());
             }
             if (useCleanupCli)
             {
@@ -394,7 +407,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                 Assert.Equal(0, CliApplication.Run(["download-cleanup", receiveYaml, "drive-receive-test", "--finalize"],
                     finalized, TextWriter.Null));
                 using var finalization = System.Text.Json.JsonDocument.Parse(finalized.ToString());
-                Assert.Equal(1, finalization.RootElement.GetProperty("finalizedBatches").GetInt32());
+                Assert.Equal(useAutoCleanup ? 0 : 1, finalization.RootElement.GetProperty("finalizedBatches").GetInt32());
                 using var repeated = new StringWriter();
                 Assert.Equal(0, CliApplication.Run(["download-cleanup", receiveYaml, "drive-receive-test", "--finalize"],
                     repeated, TextWriter.Null));

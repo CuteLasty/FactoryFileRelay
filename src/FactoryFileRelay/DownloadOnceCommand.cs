@@ -59,6 +59,8 @@ internal static class DownloadOnceCommand
             var endpoint = new Uri(config.RcEndpoint, UriKind.Absolute);
             var user = Environment.GetEnvironmentVariable("FFR_RC_USER") ?? "";
             var password = Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "";
+            using var api = config.CleanupAfterReceive ? DriveConditionalTrash.CreateClient() : null;
+            var trash = api is null ? null : new DriveConditionalTrash(api, DriveAccessTokenSource.FromEnvironment());
             return WithState(config.StateDirectory, error, state =>
             {
                 var log = config.RollingLog is null ? null : new TransferRollingLog(config.StateDirectory, config.RollingLog);
@@ -66,9 +68,14 @@ internal static class DownloadOnceCommand
                 {
                     using var connection = config.MaxParallel > 1 ? state.OpenWorkerConnection() : null;
                     var store = connection is null ? state.Store : new WorkStore(connection);
-                    using var relay = new RcloneDownloadRelay(endpoint, user, password, task.DriveFolder, task.DestinationRoot);
-                    return await new DownloadCycle(store, relay, config.DiscoveryRetry, watchClock)
+                    using var relay = new RcloneDownloadRelay(endpoint, user, password, task.DriveFolder, task.DestinationRoot,
+                        trash: trash);
+                    var received = await new DownloadCycle(store, relay, config.DiscoveryRetry, watchClock)
                         .RunAsync(task.TaskId, task.CollisionPolicy, taskToken);
+                    if (trash is null || received.DiscoveryFailure is not null)
+                        return received;
+                    var cleaned = await new DownloadCleanupCycle(store, relay).RunAsync(task.TaskId, finalize: true, taskToken);
+                    return received with { Cleanup = cleaned, AwaitingCleanup = DownloadCycle.PendingCleanup(store, task.TaskId, relay.Scope) };
                 }, roundToken, log, watchClock);
 
                 if (watchClock is null)
@@ -173,10 +180,19 @@ internal static class DownloadOnceCommand
         };
         if (taskId is not null)
             summary["taskId"] = taskId;
+        if (result.Cleanup is { } cleanup)
+        {
+            summary["cleanedFiles"] = cleanup.Completed;
+            summary["cleanupNeedsReview"] = cleanup.NeedsReview;
+            summary["legacyCleanup"] = cleanup.Legacy;
+            summary["finalizedBatches"] = cleanup.FinalizedBatches;
+            summary["finalizationNeedsReview"] = cleanup.FinalizationNeedsReview;
+            summary["finalizationFailure"] = cleanup.FinalizationFailure?.ToString();
+        }
         output.WriteLine(JsonSerializer.Serialize(summary));
         output.Flush();
         log?.Append(summary, at, elapsed);
-        return incomplete != 0 || result.DiscoveryFailure is not null ? 4 : 0;
+        return incomplete != 0 || result.DiscoveryFailure is not null || result.Cleanup?.Incomplete == true ? 4 : 0;
     }
 
     private static bool Contains(string parent, string path)
