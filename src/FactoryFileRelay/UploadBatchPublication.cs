@@ -10,7 +10,7 @@ internal enum BatchPublicationStatus { Published, BlockedByTransfer, NeedsReview
 
 internal sealed record BatchPublicationResult(BatchPublicationStatus Status, UploadTransferResult? Transfer = null);
 
-internal sealed class UploadBatchPublication(WorkStore store, IUploadPublicationRelay relay)
+internal sealed class UploadBatchPublication(WorkStore store, IUploadTransferRelay relay)
 {
     public async Task<BatchPublicationResult> PublishAsync(ScanTask task, string batchId, CancellationToken token)
     {
@@ -32,12 +32,19 @@ internal sealed class UploadBatchPublication(WorkStore store, IUploadPublication
             if (directoryId is null)
                 return new BatchPublicationResult(BatchPublicationStatus.NeedsReview);
 
+            var marker = relay as IBatchCompletionWriter;
+            var contents = marker is null ? null : BatchCompletion.Encode(batchId, directoryId, transfer.Members);
+            if (marker is null && relay is not IUploadPublicationRelay)
+                throw new InvalidOperationException("The relay does not support batch publication.");
             token.ThrowIfCancellationRequested();
-            if (journal.TryPrepare(task.TaskId, batchId, directoryId, transfer.Members))
+            if (journal.TryPrepare(task.TaskId, batchId, directoryId, transfer.Members, completionMarker: marker is not null))
             {
                 try
                 {
-                    await relay.RenameBatchAsync(batchId, directoryId, token);
+                    if (marker is not null)
+                        await marker.WriteCompletionAsync(batchId, contents!, token);
+                    else
+                        await ((IUploadPublicationRelay)relay).RenameBatchAsync(batchId, directoryId, token);
                 }
                 catch (RcException ex) when (ex.Failure == RcFailure.OutcomeUnknown)
                 {

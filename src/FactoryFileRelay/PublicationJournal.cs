@@ -2,19 +2,21 @@ using System.Text.Json;
 
 namespace FactoryFileRelay;
 
-internal sealed record PublicationIntent(string Scope, string DirectoryId, PublicationMember[] Members);
+internal sealed record PublicationIntent(string Scope, string DirectoryId, PublicationMember[] Members, bool CompletionMarker = false);
 
 internal sealed class PublicationJournal(WorkStore store, PublicationReconciler reconciler, string scope)
 {
     public bool Exists(string taskId, string batch) => store.Find(Key(taskId, batch)) is not null;
 
     // A caller may issue the initial rename only after this insert succeeds.
-    public bool TryPrepare(string taskId, string batch, string directoryId, IReadOnlyList<PublicationMember> members)
+    public bool TryPrepare(string taskId, string batch, string directoryId, IReadOnlyList<PublicationMember> members,
+        bool completionMarker = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(scope);
         var snapshot = members.ToArray();
         PublicationReconciler.ValidateManifest(batch, directoryId, snapshot);
-        return store.TryBegin(Key(taskId, batch), JsonSerializer.Serialize(new PublicationIntent(scope, directoryId, snapshot)));
+        return store.TryBegin(Key(taskId, batch),
+            JsonSerializer.Serialize(new PublicationIntent(scope, directoryId, snapshot, completionMarker)));
     }
 
     public async Task<PublicationObservation> RecoverAsync(string taskId, string batch, CancellationToken cancellationToken)
@@ -39,7 +41,9 @@ internal sealed class PublicationJournal(WorkStore store, PublicationReconciler 
         if (record.Status == WorkStatus.NeedsReview)
             return PublicationObservation.NeedsReview;
 
-        var observation = await reconciler.ObserveAsync(batch, intent.DirectoryId, intent.Members, cancellationToken);
+        var observation = intent.CompletionMarker
+            ? await reconciler.ObserveMarkerAsync(batch, intent.DirectoryId, intent.Members, cancellationToken)
+            : await reconciler.ObserveAsync(batch, intent.DirectoryId, intent.Members, cancellationToken);
         if (observation == PublicationObservation.Published && !store.TrySaveResult(key, WorkStatus.Completed))
             throw new InvalidOperationException("Publication status changed during recovery.");
 

@@ -1,5 +1,7 @@
 # ADR 0002：以 Drive 批次目錄改名發布
 
+本決策已由 [ADR 0006](0006-done-manifest-publication.md) 取代。下文保留舊協議與驗收歷史。
+
 ## Status
 
 已採納。rclone v1.73.1 在指定隔離 Drive 的正常改名及改名完成後結果遺失的 SQLite 對帳均已驗證。

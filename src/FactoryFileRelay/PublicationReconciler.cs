@@ -41,6 +41,29 @@ internal sealed class PublicationReconciler(IRelayFiles relay)
             : null;
     }
 
+    public async Task<PublicationObservation> ObserveMarkerAsync(string batch, string directoryId,
+        IReadOnlyList<PublicationMember> members, CancellationToken token)
+    {
+        if (relay is not IBatchCompletionReader reader)
+            throw new InvalidOperationException("The relay cannot read completion markers.");
+        var expected = BatchCompletion.Encode(batch, directoryId, members);
+        var roots = await relay.ListPublicationAsync("", false, token);
+        if (!OnlyExpectedDirectory(roots, batch, batch + "_done", directoryId))
+            return PublicationObservation.NeedsReview;
+        var entries = await relay.ListPublicationAsync(batch, true, token);
+        var marker = BatchCompletion.FindMarker(entries);
+        if (marker is null)
+            return entries.Any(entry => BatchCompletion.IsMarker(entry.Path)) ? PublicationObservation.NeedsReview
+                : PublicationObservation.OriginalObserved;
+        if (!BatchCompletion.Matches(members, entries))
+            return PublicationObservation.NeedsReview;
+        if (marker.Size != expected.Length || !(await reader.ReadCompletionAsync(batch, token)).AsSpan().SequenceEqual(expected))
+            return PublicationObservation.NeedsReview;
+        roots = await relay.ListPublicationAsync("", false, token);
+        return OnlyExpectedDirectory(roots, batch, batch + "_done", directoryId)
+            ? PublicationObservation.Published : PublicationObservation.NeedsReview;
+    }
+
     private async Task<bool> MatchesDirectoryAsync(string name, string other, string directoryId,
         IReadOnlyList<PublicationMember> members, CancellationToken cancellationToken)
     {

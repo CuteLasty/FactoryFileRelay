@@ -3,7 +3,8 @@ using System.Text.RegularExpressions;
 
 namespace FactoryFileRelay;
 
-internal sealed record RelayCleanupTarget(string Scope, string BatchId, string DirectoryId, string RelativePath, string ObjectId);
+internal sealed record RelayCleanupTarget(string Scope, string BatchId, string DirectoryId, string RelativePath, string ObjectId,
+    bool CompletionMarker = false);
 
 internal interface IDownloadCleanupRelay : IRelayFiles
 {
@@ -72,7 +73,7 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRela
 
     private async Task<TargetObservation> ObserveAsync(RelayCleanupTarget target, CancellationToken token)
     {
-        var name = target.BatchId + "_done";
+        var name = target.CompletionMarker ? target.BatchId : target.BatchId + "_done";
         if (!IsSameBatch(await relay.ListPublicationAsync("", false, token), target, name))
             return TargetObservation.Ambiguous;
         var entries = await relay.ListPublicationAsync(name, true, token);
@@ -93,7 +94,7 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRela
     {
         var relevant = entries.Where(item => item.ID == target.DirectoryId ||
             item.Path.Equals(name, StringComparison.OrdinalIgnoreCase) ||
-            item.Path.Equals(target.BatchId, StringComparison.OrdinalIgnoreCase)).ToArray();
+            item.Path.Equals(target.CompletionMarker ? target.BatchId + "_done" : target.BatchId, StringComparison.OrdinalIgnoreCase)).ToArray();
         return relevant is [{ IsDir: true } directory] && directory.Path == name && directory.ID == target.DirectoryId;
     }
 
@@ -101,10 +102,10 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRela
     {
         if (landing.Status == WorkStatus.Skipped &&
             JsonSerializer.Deserialize<LandingSkipIntent>(landing.Intent) is { } skipped)
-            return new(skipped.Scope, landing.Key.BatchId, skipped.DirectoryId, skipped.RelativePath, skipped.ObjectId);
+            return new(skipped.Scope, landing.Key.BatchId, skipped.DirectoryId, skipped.RelativePath, skipped.ObjectId, skipped.CompletionMarker);
         if (landing.Status == WorkStatus.Completed &&
             JsonSerializer.Deserialize<LandingIntent>(landing.Intent) is { } delivered)
-            return new(delivered.Scope, landing.Key.BatchId, delivered.DirectoryId, delivered.RequestedPath, delivered.ObjectId);
+            return new(delivered.Scope, landing.Key.BatchId, delivered.DirectoryId, delivered.RequestedPath, delivered.ObjectId, delivered.CompletionMarker);
         throw new InvalidDataException("Saved landing result lacks a cleanup target.");
     }
 

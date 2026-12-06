@@ -40,7 +40,7 @@ public static class CliApplication
         if (args[0] == "upload-status")
             return UploadStatusCommand.Run(args, output, error);
 
-        if (args[0] == "upload-stage-once")
+        if (args[0] is "upload-stage-once" or "upload-once")
             return UploadStageCommand.Run(args, output, error, clock);
 
         if (args is not ["scan", var configPath])

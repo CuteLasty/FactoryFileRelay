@@ -144,7 +144,7 @@ internal sealed class RcloneRc : IRelayFiles, IDisposable
     {
         ValidatePath(source);
         DownloadBatchPlanner.ValidateDestinationPath(destination);
-        if (!Regex.IsMatch(source, @"\A[0-9]+_done/") ||
+        if (!Regex.IsMatch(source, @"\A[0-9]+(?:_done)?/") ||
             !Regex.IsMatch(destination.Split('/')[^1], @"\A\.ffr-[0-9a-f]{32}\.tmp\z"))
             throw new ArgumentException("RC download must use a published member and a reserved staging path.");
 
@@ -179,6 +179,49 @@ internal sealed class RcloneRc : IRelayFiles, IDisposable
             dstFs = remoteRoot,
             dstRemote = destination,
         }, true, cancellationToken);
+    }
+
+    internal async Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token)
+    {
+        if (!BatchCompletion.IsBatchId(batch))
+            throw new ArgumentException("Invalid completion batch.");
+        var temporary = Directory.CreateTempSubdirectory("ffr-marker-");
+        var path = Path.Combine(temporary.FullName, BatchCompletion.Name);
+        try
+        {
+            await CallAsync("operations/copyfile", new
+            {
+                srcFs = remoteRoot, srcRemote = $"{batch}/{BatchCompletion.Name}",
+                dstFs = new { type = "local", _root = temporary.FullName }, dstRemote = BatchCompletion.Name,
+            }, false, token);
+            await using var file = File.OpenRead(path);
+            if (file.Length is 0 or > BatchCompletion.MaxBytes)
+                throw new InvalidDataException("Invalid completion manifest size.");
+            var contents = new byte[(int)file.Length];
+            await file.ReadExactlyAsync(contents, token);
+            return contents;
+        }
+        finally
+        {
+            temporary.Delete(recursive: true);
+        }
+    }
+
+    internal async Task WriteCompletionAsync(string batch, byte[] contents, CancellationToken token)
+    {
+        if (!BatchCompletion.IsBatchId(batch) || contents.Length is 0 or > BatchCompletion.MaxBytes)
+            throw new ArgumentException("Invalid completion manifest.");
+        var temporary = Directory.CreateTempSubdirectory("ffr-marker-");
+        var path = Path.Combine(temporary.FullName, BatchCompletion.Name);
+        try
+        {
+            await File.WriteAllBytesAsync(path, contents, token);
+            await UploadFromLocalAsync(BatchCompletion.Name, $"{batch}/{BatchCompletion.Name}", temporary.FullName, token);
+        }
+        finally
+        {
+            temporary.Delete(recursive: true);
+        }
     }
 
     private async Task<JsonElement> CallAsync(string operation, object payload, bool writes, CancellationToken token)

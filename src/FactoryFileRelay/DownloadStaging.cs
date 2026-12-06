@@ -13,7 +13,8 @@ internal enum DownloadStagingStatus { Verified, UnverifiableSource, RemoteChange
 
 internal sealed record DownloadStagingResult(DownloadStagingStatus Status, string? TemporaryPath = null);
 internal sealed record LandingIntent(string Scope, string LocalRoot, string DirectoryId, string ObjectId,
-    string RequestedPath, string TemporaryName, FileFingerprint Fingerprint, string? TemporaryRelativePath = null)
+    string RequestedPath, string TemporaryName, FileFingerprint Fingerprint, string? TemporaryRelativePath = null,
+    bool CompletionMarker = false)
 {
     public string TemporaryLocation => TemporaryRelativePath ?? TemporaryName;
 }
@@ -41,7 +42,7 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
             return new(DownloadStagingStatus.AlreadyFinalized);
         var temporaryName = $".ffr-{Guid.NewGuid():N}.tmp";
         var intent = new LandingIntent(relay.Scope, root, batch.DirectoryId, candidate.ObjectId, candidate.RelativePath,
-            temporaryName, fingerprint, SiblingPath(candidate.RelativePath, temporaryName));
+            temporaryName, fingerprint, SiblingPath(candidate.RelativePath, temporaryName), batch.CompletionMarker);
         if (existing is not null)
         {
             var saved = JsonSerializer.Deserialize<LandingIntent>(existing.Intent)
@@ -56,7 +57,8 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
 
         var temporaryPath = Path.Combine(root, intent.TemporaryLocation);
         var planner = new DownloadBatchPlanner(relay);
-        if (!await planner.VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token))
+        if (!await planner.VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token,
+                completionMarker: batch.CompletionMarker))
             return new(DownloadStagingStatus.RemoteChanged);
         VerifyLocalRoot(root);
         if (existing is null)
@@ -69,7 +71,7 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
                 throw new InvalidOperationException("Landing intent already exists.");
             try
             {
-                await relay.CopyAsync($"{batch.BatchId}_done/{candidate.RelativePath}", intent.TemporaryLocation, upload: false, token);
+                await relay.CopyAsync($"{batch.Folder}/{candidate.RelativePath}", intent.TemporaryLocation, upload: false, token);
             }
             catch (RcException ex) when (ex.Failure == RcFailure.OutcomeUnknown)
             {
@@ -86,7 +88,8 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
         var actual = await TransferIntegrity.ReadAsync(stream, token);
         if (actual.Size != fingerprint.Size || !string.Equals(actual.Sha256, fingerprint.Sha256, StringComparison.OrdinalIgnoreCase))
             return new(DownloadStagingStatus.IntegrityFailed);
-        if (!await planner.VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token))
+        if (!await planner.VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token,
+                completionMarker: batch.CompletionMarker))
             return new(DownloadStagingStatus.RemoteChanged);
         return new(DownloadStagingStatus.Verified, temporaryPath);
     }

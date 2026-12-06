@@ -2,7 +2,7 @@
 
 透過 Google Drive 暫存區在廠區間搬運檔案。工具驗證傳輸結果，確認檔案在目的端落地後清理中繼檔，並支援中斷後恢復。
 
-目前可離線載入多任務 YAML、掃描來源照片及檢查本機 SQLite 狀態。傳輸功能尚待實作。
+目前可載入多任務 YAML、掃描來源照片，並透過 rclone RC 執行單輪上傳、發布和下載。來源清理與實際中繼刪除仍待接入。
 
 ## 快速入門
 
@@ -29,6 +29,12 @@ dotnet run --project src/FactoryFileRelay -- upload-stage-once http://127.0.0.1:
 ```
 
 此命令會規劃或沿用原批次，回報逐檔驗證後的批次狀態。批次維持原名，來源保留。結束碼 `0` 為已驗證或無候選，`2` 為設定或執行錯誤，`3` 為鎖已占用，`4` 為有批次未驗證或須發布對帳。
+
+要在同一輪完成發布，可用 `upload-once`。它會在所有成員驗證通過後，於原批次目錄根目錄寫入 `done.txt`。此檔是包含批次 ID、相對路徑、大小及 SHA-256 的 JSON 清單。接收端驗證清單與遠端成員一致後才下載資料檔。
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- upload-once http://127.0.0.1:5572/ path/to/scan.yaml path/to/state product-a
+```
 
 將 [範例設定](examples/scan.yaml) 複製至你的設定目錄，調整各任務的來源與 Drive 目錄，再從儲存庫根目錄執行：
 

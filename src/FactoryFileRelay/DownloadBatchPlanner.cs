@@ -5,7 +5,11 @@ namespace FactoryFileRelay;
 internal sealed record DownloadCandidate(string RelativePath, string ObjectId,
     FileFingerprint? Fingerprint, IntegrityResult Integrity);
 
-internal sealed record DownloadBatchPlan(string BatchId, string DirectoryId, IReadOnlyList<DownloadCandidate> Files);
+internal sealed record DownloadBatchPlan(string BatchId, string DirectoryId, IReadOnlyList<DownloadCandidate> Files,
+    bool CompletionMarker = false)
+{
+    public string Folder => CompletionMarker ? BatchId : BatchId + "_done";
+}
 
 internal sealed class DownloadBatchPlanner(IRelayFiles relay)
 {
@@ -24,12 +28,33 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay)
             VerifyIdentity(current, published, batchId);
             plans.Add(new DownloadBatchPlan(batchId, published.ID!, candidates));
         }
+        if (relay is IBatchCompletionReader reader)
+        {
+            foreach (var directory in roots.Where(item => item.IsDir && BatchCompletion.IsBatchId(item.Path)))
+            {
+                token.ThrowIfCancellationRequested();
+                var files = await ReadMarkerBatchAsync(reader, roots, directory, token);
+                if (files is not null)
+                    plans.Add(new DownloadBatchPlan(directory.Path, directory.ID!, files, CompletionMarker: true));
+            }
+        }
         return plans;
     }
 
     public async Task<bool> VerifyCandidateAsync(string batchId, string directoryId, DownloadCandidate candidate,
-        CancellationToken token, bool requireFingerprint = true)
+        CancellationToken token, bool requireFingerprint = true, bool completionMarker = false)
     {
+        if (completionMarker)
+        {
+            if (relay is not IBatchCompletionReader reader || !BatchCompletion.IsBatchId(batchId))
+                return false;
+            var roots = await relay.ListPublicationAsync("", false, token);
+            var expected = new RcItem(batchId, 0, true, directoryId, null);
+            var files = await ReadMarkerBatchAsync(reader, roots, expected, token);
+            var actual = files?.FirstOrDefault(file => file.RelativePath == candidate.RelativePath);
+            return actual is not null && actual.ObjectId == candidate.ObjectId &&
+                (!requireFingerprint || actual.Fingerprint == candidate.Fingerprint);
+        }
         var name = batchId + "_done";
         if (!IsPublishedName(name) || string.IsNullOrWhiteSpace(directoryId))
             throw new ArgumentException("Invalid published batch identity.");
@@ -40,6 +65,31 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay)
         VerifyIdentity(await relay.ListPublicationAsync("", false, token), published, batchId);
         return current is not null && current.ObjectId == candidate.ObjectId &&
             (!requireFingerprint || current.Fingerprint == candidate.Fingerprint);
+    }
+
+    private async Task<IReadOnlyList<DownloadCandidate>?> ReadMarkerBatchAsync(IBatchCompletionReader reader,
+        IReadOnlyList<RcItem> roots, RcItem directory, CancellationToken token)
+    {
+        try
+        {
+            VerifyIdentity(roots, directory, directory.Path + "_done");
+            var entries = await relay.ListPublicationAsync(directory.Path, true, token);
+            var marker = BatchCompletion.FindMarker(entries);
+            if (marker is null)
+                return null;
+            var data = await reader.ReadCompletionAsync(directory.Path, token);
+            var manifest = BatchCompletion.Decode(data, directory.Path, directory.ID!);
+            if (marker.Size != data.Length || !BatchCompletion.Matches(manifest.Members, entries))
+                return null;
+            var candidates = BuildCandidates(entries.Where(item => !BatchCompletion.IsMarker(item.Path)).ToArray());
+            VerifyIdentity(await relay.ListPublicationAsync("", false, token), directory, directory.Path + "_done");
+            return candidates;
+        }
+        catch (InvalidDataException)
+        {
+            // A partially visible or invalid completion manifest cannot release data files.
+            return null;
+        }
     }
 
     private static bool IsPublishedName(string path) => Regex.IsMatch(path, @"\A[0-9]+_done\z");

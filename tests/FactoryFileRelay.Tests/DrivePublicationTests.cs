@@ -261,7 +261,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
     }
 
     [IsolatedDriveFact]
-    public async Task BoundLocalUploadVerifiesWithoutPublishing()
+    public async Task CompletionManifestPublishesAndDownloadsWithoutRenaming()
     {
         var root = Required("FFR_DRIVE_TEST_ROOT");
         var endpoint = new Uri(Required("FFR_DRIVE_TEST_RC_URL"));
@@ -313,7 +313,26 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             Assert.Equal(IntegrityResult.Match, TransferIntegrity.Compare(new FileFingerprint(payload.Length, expectedHash), remote.Size, remote.Hashes));
             Assert.Equal(payload, await File.ReadAllBytesAsync(path));
 
+            var incoming = fixture.CreateSubdirectory("incoming");
+            var receivingState = fixture.CreateSubdirectory("receiving-state");
+            using var receiver = new RcloneDownloadRelay(endpoint, user, password, scope, incoming.FullName);
+            Assert.Empty(await new DownloadBatchPlanner(receiver).DiscoverAsync(default));
+            using var publishOutput = new StringWriter();
+            Assert.Equal(0, CliApplication.Run(["upload-once", endpoint.AbsoluteUri, yaml, stateDirectory, "drive-upload-test"],
+                publishOutput, TextWriter.Null));
+            using (var published = System.Text.Json.JsonDocument.Parse(publishOutput.ToString()))
+                Assert.Equal(1, published.RootElement.GetProperty("publishedFiles").GetInt32());
+            Assert.Equal(directory.ID, Assert.Single(await relay.ListPublicationAsync("", false, default)).ID);
+            var received = Assert.Single(await new DownloadBatchPlanner(receiver).DiscoverAsync(default));
+            Assert.True(received.CompletionMarker);
+            Assert.Equal(member, Assert.Single(received.Files).RelativePath);
+            Assert.Equal(0, CliApplication.Run(["download-once", endpoint.AbsoluteUri, scope, "drive-receive-test",
+                incoming.FullName, receivingState.FullName], TextWriter.Null, TextWriter.Null));
+            Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(incoming.FullName, member)));
+            Assert.False(File.Exists(Path.Combine(incoming.FullName, "done.txt")));
+
             await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}/{member}" });
+            await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}/done.txt" });
             foreach (var folder in new[] { $"{container}/{batch}/nested", $"{container}/{batch}", container })
                 await Call("operations/rmdir", new { fs = root, remote = folder });
             using var rootRelay = new RcloneRc(endpoint, user, password, root);

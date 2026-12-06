@@ -13,7 +13,7 @@ internal sealed record UploadCycleResult(IReadOnlyList<UploadCycleBatch> Batches
         .Sum(batch => batch.Members);
 }
 
-internal sealed class UploadCycle(WorkStore store, IUploadPublicationRelay relay, TimeProvider clock)
+internal sealed class UploadCycle(WorkStore store, IUploadTransferRelay relay, TimeProvider clock)
 {
     public async Task<UploadCycleResult> RunAsync(ScanTask task, CancellationToken token)
     {

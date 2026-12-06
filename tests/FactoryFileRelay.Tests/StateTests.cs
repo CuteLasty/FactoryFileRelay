@@ -1031,7 +1031,66 @@ public sealed class StateTests : IDisposable
     private static BatchPublicationResult Publish(WorkStore store, IUploadPublicationRelay relay, ScanTask task, string batchId) =>
         new UploadBatchPublication(store, relay).PublishAsync(task, batchId, default).GetAwaiter().GetResult();
 
-    private sealed class UploadRelay(string root, string scenario) : IUploadPublicationRelay
+    [Fact]
+    public async Task CompletionMarker_RecoversLostWriteAndWaitsForCompleteManifest()
+    {
+        var root = directory.CreateSubdirectory("marker");
+        File.WriteAllText(Path.Combine(root.FullName, "photo.jpg"), "synthetic");
+        var relay = new MarkerRelay(root.FullName);
+        var task = new ScanTask { TaskId = "product", SourceRoot = root.FullName, DriveFolder = relay.Scope };
+        var clock = new BatchClock();
+        using (var initial = StateSession.TryOpen(directory.FullName)!)
+        {
+            var result = RunUploadCycle(initial.Store, relay, clock, task);
+            Assert.Equal(BatchPublicationStatus.NeedsReview, Assert.Single(result.Batches).Publication!.Status);
+            Assert.Equal(1, relay.Writes);
+        }
+
+        using (var restarted = StateSession.TryOpen(directory.FullName)!)
+            Assert.Equal(1, RunUploadCycle(restarted.Store, relay, clock, task).PublishedFiles);
+        Assert.Equal(1, relay.Writes);
+        Assert.Equal(0, relay.Renames);
+        Assert.Single(relay.Copies);
+        var planner = new DownloadBatchPlanner(relay);
+        relay.HideMember = true;
+        Assert.Empty(await planner.DiscoverAsync(default));
+        relay.HideMember = false;
+        relay.PartialMarker = true;
+        Assert.Empty(await planner.DiscoverAsync(default));
+        relay.PartialMarker = false;
+        var received = Assert.Single(await planner.DiscoverAsync(default));
+        Assert.True(received.CompletionMarker);
+        Assert.Equal("photo.jpg", Assert.Single(received.Files).RelativePath);
+    }
+
+    private sealed class MarkerRelay(string root) : UploadRelay(root, "success"), IBatchCompletionWriter
+    {
+        private byte[]? marker;
+        public int Writes { get; private set; }
+        public bool HideMember { get; set; }
+        public bool PartialMarker { get; set; }
+
+        public Task WriteCompletionAsync(string batch, byte[] contents, CancellationToken token)
+        {
+            Writes++;
+            marker = contents;
+            throw new RcException("operations/copyfile", RcFailure.OutcomeUnknown);
+        }
+
+        public Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token) =>
+            Task.FromResult(PartialMarker ? "{"u8.ToArray() : marker!);
+
+        public override async Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken token)
+        {
+            var items = await base.ListPublicationAsync(directory, recurse, token);
+            if (!recurse || marker is null)
+                return items;
+            var done = new RcItem("done.txt", PartialMarker ? 1 : marker.Length, false, "marker-id", null);
+            return HideMember ? [done] : [.. items, done];
+        }
+    }
+
+    private class UploadRelay(string root, string scenario) : IUploadPublicationRelay
     {
         private readonly List<RcItem> items = [];
         private string? batch;
@@ -1079,7 +1138,7 @@ public sealed class StateTests : IDisposable
             return Task.CompletedTask;
         }
 
-        public Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken cancellationToken)
+        public virtual Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken cancellationToken)
         {
             IReadOnlyList<RcItem> result = recurse ? items : batch is null ? [] : [new(batch, -1, true, "batch-id", null)];
             return Task.FromResult(result);

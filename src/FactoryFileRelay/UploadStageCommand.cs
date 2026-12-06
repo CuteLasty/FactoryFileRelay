@@ -7,10 +7,10 @@ internal static class UploadStageCommand
 {
     public static int Run(string[] args, TextWriter output, TextWriter error, TimeProvider clock)
     {
-        if (args is not ["upload-stage-once", var endpoint, var yaml, var directory, var taskId] ||
+        if (args is not [_, var endpoint, var yaml, var directory, var taskId] ||
             !TaskIdentity.IsValid(taskId))
         {
-            error.WriteLine("Usage: FactoryFileRelay upload-stage-once <loopback-url> <scan.yaml> <state-directory> <task-id>");
+            error.WriteLine("Usage: FactoryFileRelay upload-once|upload-stage-once <loopback-url> <scan.yaml> <state-directory> <task-id>");
             return 2;
         }
 
@@ -37,6 +37,22 @@ internal static class UploadStageCommand
             using var relay = new RcloneUploadRelay(new Uri(endpoint),
                 Environment.GetEnvironmentVariable("FFR_RC_USER") ?? "",
                 Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "", task.DriveFolder, task.SourceRoot);
+            if (args[0] == "upload-once")
+            {
+                var result = new UploadCycle(state.Store, relay, clock).RunAsync(task, CancellationToken.None).GetAwaiter().GetResult();
+                output.WriteLine(JsonSerializer.Serialize(new
+                {
+                    taskId = task.TaskId, planning = result.Planning.ToString(), publishedFiles = result.PublishedFiles,
+                    batches = result.Batches.Select(batch => new
+                    {
+                        batchId = batch.BatchId, members = batch.Members, resumed = batch.Resumed,
+                        status = batch.Publication?.Status.ToString(), transfer = batch.Publication?.Transfer?.Status.ToString(),
+                        failure = batch.Failure?.ToString(), remoteFailure = batch.RemoteFailure?.ToString(),
+                    }),
+                }));
+                return result.Planning is UploadPlanningStatus.Failed or UploadPlanningStatus.Deferred ||
+                    result.Batches.Any(batch => batch.Publication?.Status != BatchPublicationStatus.Published) ? 4 : 0;
+            }
             var pending = state.Store.PendingUploadBatches(task.TaskId);
             if (pending.Any(batch => batch.SourceRoot != task.SourceRoot || batch.DriveFolder != task.DriveFolder))
                 throw new InvalidDataException("Pending upload batch differs from the configured task scope.");
