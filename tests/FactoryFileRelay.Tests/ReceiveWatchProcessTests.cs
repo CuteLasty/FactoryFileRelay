@@ -10,8 +10,10 @@ namespace FactoryFileRelay.Tests;
 [Collection("Isolated Drive")]
 public sealed class ReceiveWatchProcessTests
 {
-    [Fact]
-    public async Task UploadWatchRunsSuccessiveRoundsAndReleasesLockOnEof()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UploadWatchRunsSuccessiveRoundsAndReleasesLockOnEof(bool allTasks)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var token = timeout.Token;
@@ -28,8 +30,9 @@ public sealed class ReceiveWatchProcessTests
                     driveFolder: fixture:relay
                 """, token);
 
-            using var worker = Start("upload-watch", "http://127.0.0.1:1/", configuration, state.FullName,
-                "upload", "1", "--stop-on-eof");
+            using var worker = allTasks
+                ? Start("upload-watch-all", "http://127.0.0.1:1/", configuration, state.FullName, "1", "2", "--stop-on-eof")
+                : Start("upload-watch", "http://127.0.0.1:1/", configuration, state.FullName, "upload", "1", "--stop-on-eof");
             try
             {
                 for (var round = 0; round < 2; round++)

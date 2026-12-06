@@ -971,6 +971,49 @@ public sealed class StateTests : IDisposable
         public Task<RcItem?> StatAsync(string path, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
+    [Fact]
+    public void ParallelUploadRoundBoundsConcurrencyAndIsolatesTaskStateAndFailure()
+    {
+        using var state = StateSession.TryOpen(directory.FullName)!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var tasks = Enumerable.Range(0, 4).Select(i => new ScanTask { TaskId = $"task-{i}" }).ToArray();
+        var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var active = 0;
+        var results = Run();
+
+        Assert.Equal(0, active);
+        Assert.Equal("IOException", results[1].Failure);
+        foreach (var task in tasks)
+        {
+            var key = new WorkKey(WorkOperation.Upload, task.TaskId, "", "same.jpg");
+            Assert.Equal(task.TaskId, state.Store.Find(key)!.Intent);
+        }
+        Assert.Equal(3, results.Count(item => item.Result?.Planning == UploadPlanningStatus.NoCandidates));
+
+        (UploadCycleResult? Result, string? Failure)[] Run() => UploadStageCommand.RunParallelRoundAsync(
+            tasks, 2, async (task, token) =>
+            {
+                var running = Interlocked.Increment(ref active);
+                try
+                {
+                    Assert.InRange(running, 1, 2);
+                    if (running == 2)
+                        bothStarted.TrySetResult();
+                    using var connection = state.OpenWorkerConnection();
+                    await bothStarted.Task.WaitAsync(token);
+                    var store = new WorkStore(connection);
+                    Assert.True(store.TryBegin(new(WorkOperation.Upload, task.TaskId, "", "same.jpg"), task.TaskId));
+                    if (task.TaskId == "task-1")
+                        throw new IOException("Synthetic task failure.");
+                    return new([], UploadPlanningStatus.NoCandidates);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref active);
+                }
+            }, timeout.Token).GetAwaiter().GetResult();
+    }
+
     [Theory]
     [InlineData("success", "Published", "NoCandidates", 1)]
     [InlineData("rename-lost", "NeedsReview", "NoCandidates", 1)]

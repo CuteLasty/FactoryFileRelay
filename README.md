@@ -44,6 +44,12 @@ dotnet run --project src/FactoryFileRelay -- upload-once http://127.0.0.1:5572/ 
 dotnet run --project src/FactoryFileRelay -- upload-watch http://127.0.0.1:5572/ path/to/scan.yaml path/to/state product-a 60
 ```
 
+要週期執行 YAML 中的全部上傳任務，可用 `upload-watch-all`，最後兩個數字分別是等待秒數與同時執行的任務上限（1 至 32）。每輪結束後按設定順序輸出任務摘要。請為各任務配置獨立的來源與 Drive 中繼目錄，避免不同 remote 別名或捷徑指向重疊的 Drive 範圍。
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- upload-watch-all http://127.0.0.1:5572/ path/to/scan.yaml path/to/state 60 2
+```
+
 將 [範例設定](examples/scan.yaml) 複製至你的設定目錄，調整各任務的來源與 Drive 目錄，再從儲存庫根目錄執行：
 
 ```powershell

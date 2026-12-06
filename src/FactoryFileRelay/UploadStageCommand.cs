@@ -5,11 +5,95 @@ namespace FactoryFileRelay;
 
 internal static class UploadStageCommand
 {
+    public static int WatchAll(string[] args, TextWriter output, TextWriter error, TimeProvider clock)
+    {
+        if (args.Length is not (6 or 7) || (args.Length == 7 && args[6] != "--stop-on-eof") ||
+            !TryReadNumber(args[4], 86400, out var seconds) || !TryReadNumber(args[5], 32, out var parallelism))
+        {
+            error.WriteLine("Usage: FactoryFileRelay upload-watch-all <loopback-url> <scan.yaml> <state-directory> <poll-seconds 1-86400> <max-parallel 1-32> [--stop-on-eof]");
+            return 2;
+        }
+
+        return ForegroundWorker.Run(args.Length == 7, error, token =>
+        {
+            try
+            {
+                var config = ScanConfiguration.Load(args[2]);
+                var directory = ValidateStateDirectory(config, args[3]);
+                var endpoint = new Uri(args[1]);
+                RcloneRc.ValidateEndpoint(endpoint);
+                var user = Environment.GetEnvironmentVariable("FFR_RC_USER") ?? "";
+                var password = Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "";
+                if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(password) || user.Contains(':'))
+                    throw new ArgumentException("RC requires Basic authentication credentials.");
+                using var state = StateSession.TryOpen(directory);
+                if (state is null)
+                {
+                    error.WriteLine("Another FactoryFileRelay worker is running.");
+                    return 3;
+                }
+
+                async Task Round(CancellationToken roundToken)
+                {
+                    var results = await RunParallelRoundAsync(config.Tasks, parallelism, async (task, taskToken) =>
+                    {
+                        using var connection = state.OpenWorkerConnection();
+                        using var relay = new RcloneUploadRelay(endpoint, user, password, task.DriveFolder, task.SourceRoot);
+                        return await new UploadCycle(new WorkStore(connection), relay, clock).RunAsync(task, taskToken);
+                    }, roundToken);
+
+                    for (var i = 0; i < results.Length; i++)
+                    {
+                        var taskId = config.Tasks[i].TaskId;
+                        if (results[i].Result is { } result)
+                            Report(taskId, result, output);
+                        else
+                            output.WriteLine(JsonSerializer.Serialize(new { taskId, failure = results[i].Failure }));
+                    }
+                    output.Flush();
+                }
+
+                WorkerSchedule.RunAsync(TimeSpan.FromSeconds(seconds), clock, Round, token).GetAwaiter().GetResult();
+                return 0;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return 0;
+            }
+            catch (Exception ex) when (IsUploadFailure(ex))
+            {
+                error.WriteLine($"Upload stopped ({ex.GetType().Name}).");
+                return 2;
+            }
+        });
+    }
+
+    internal static async Task<(UploadCycleResult? Result, string? Failure)[]> RunParallelRoundAsync(
+        IReadOnlyList<ScanTask> tasks, int parallelism,
+        Func<ScanTask, CancellationToken, Task<UploadCycleResult>> runTask, CancellationToken token)
+    {
+        var results = new (UploadCycleResult?, string?)[tasks.Count];
+        await Parallel.ForEachAsync(Enumerable.Range(0, tasks.Count),
+            new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
+            async (index, taskToken) =>
+            {
+                try
+                {
+                    taskToken.ThrowIfCancellationRequested();
+                    results[index] = (await runTask(tasks[index], taskToken), null);
+                }
+                catch (Exception ex) when (IsUploadFailure(ex))
+                {
+                    results[index] = (null, ex.GetType().Name);
+                }
+            });
+        return results;
+    }
+
     public static int Watch(string[] args, TextWriter output, TextWriter error, TimeProvider clock)
     {
         if (args.Length is not (6 or 7) || (args.Length == 7 && args[6] != "--stop-on-eof") ||
-            !int.TryParse(args[5], System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 86400)
+            !TryReadNumber(args[5], 86400, out var seconds))
         {
             error.WriteLine("Usage: FactoryFileRelay upload-watch <loopback-url> <scan.yaml> <state-directory> <task-id> <poll-seconds 1-86400> [--stop-on-eof]");
             return 2;
@@ -36,12 +120,7 @@ internal static class UploadStageCommand
             if (task is null)
                 throw new InvalidDataException("Upload task is not configured.");
 
-            var stateDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-            if (config.Tasks.Any(item => ScanConfiguration.Overlaps(item.SourceRoot, stateDirectory,
-                    Path.DirectorySeparatorChar, OperatingSystem.IsWindows()
-                        ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)))
-                throw new InvalidDataException("Upload sources and state directory must be disjoint.");
-            DownloadStaging.VerifyLocalRoot(stateDirectory);
+            var stateDirectory = ValidateStateDirectory(config, directory);
             using var state = StateSession.TryOpen(stateDirectory);
             if (state is null)
             {
@@ -90,13 +169,31 @@ internal static class UploadStageCommand
         {
             return 0;
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
-            ArgumentException or UriFormatException or NotSupportedException or InvalidOperationException or SqliteException or JsonException)
+        catch (Exception ex) when (IsUploadFailure(ex))
         {
             error.WriteLine($"Upload stopped ({ex.GetType().Name}).");
             return 2;
         }
     }
+
+    private static bool TryReadNumber(string value, int max, out int parsed) =>
+        int.TryParse(value, System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out parsed) && parsed >= 1 && parsed <= max;
+
+    private static string ValidateStateDirectory(ScanConfiguration config, string directory)
+    {
+        var stateDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        if (config.Tasks.Any(item => ScanConfiguration.Overlaps(item.SourceRoot, stateDirectory,
+                Path.DirectorySeparatorChar, OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)))
+            throw new InvalidDataException("Upload sources and state directory must be disjoint.");
+        DownloadStaging.VerifyLocalRoot(stateDirectory);
+        return stateDirectory;
+    }
+
+    private static bool IsUploadFailure(Exception ex) =>
+        ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or UriFormatException
+            or NotSupportedException or InvalidOperationException or SqliteException or JsonException;
 
     private static int Report(string taskId, UploadCycleResult result, TextWriter output)
     {

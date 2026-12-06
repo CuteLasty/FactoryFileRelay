@@ -19,6 +19,22 @@ internal sealed class StateSession : IDisposable
 
     public WorkStore Store { get; }
 
+    // Each concurrent task owns its connection. The parent session holds the process mutex.
+    public SqliteConnection OpenWorkerConnection()
+    {
+        var worker = new SqliteConnection(connection.ConnectionString);
+        try
+        {
+            worker.Open();
+            return worker;
+        }
+        catch
+        {
+            worker.Dispose();
+            throw;
+        }
+    }
+
     public static StateSession? TryOpen(string directory, bool createIfMissing = true, bool readOnly = false)
     {
         if (Interlocked.CompareExchange(ref activeSession, 1, 0) != 0)

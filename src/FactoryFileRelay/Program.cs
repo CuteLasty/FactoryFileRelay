@@ -43,6 +43,9 @@ public static class CliApplication
         if (args[0] == "upload-watch")
             return UploadStageCommand.Watch(args, output, error, clock);
 
+        if (args[0] == "upload-watch-all")
+            return UploadStageCommand.WatchAll(args, output, error, clock);
+
         if (args[0] is "upload-stage-once" or "upload-once")
             return UploadStageCommand.Run(args, output, error, clock);
 
