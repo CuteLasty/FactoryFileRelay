@@ -18,10 +18,10 @@ internal sealed class DriveConditionalTrash(HttpClient client, Func<Cancellation
 
         var uri = new Uri($"https://www.googleapis.com/drive/v2/files/{objectId}" +
             "?supportsAllDrives=true&fields=id,etag,title,mimeType,parents(id),labels(trashed),sha256Checksum");
-        var authorization = new AuthenticationHeaderValue("Bearer", await accessToken(token));
         var writeStarted = false;
         try
         {
+            var authorization = new AuthenticationHeaderValue("Bearer", await accessToken(token));
             using var read = new HttpRequestMessage(HttpMethod.Get, uri);
             read.Headers.Authorization = authorization;
             using var observed = await client.SendAsync(read, token);
@@ -45,6 +45,8 @@ internal sealed class DriveConditionalTrash(HttpClient client, Func<Cancellation
             using var response = await client.SendAsync(write, token);
             if (response.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.NotFound)
                 return DriveTrashOutcome.Conflict;
+            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                return DriveTrashOutcome.Unavailable;
             if (!response.IsSuccessStatusCode)
                 return DriveTrashOutcome.Unknown;
 
@@ -52,7 +54,8 @@ internal sealed class DriveConditionalTrash(HttpClient client, Func<Cancellation
             return Matches(after, objectId, parentId, name, trashed: true)
                 ? DriveTrashOutcome.Confirmed : DriveTrashOutcome.Unknown;
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException ||
+        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or InvalidDataException
+                or UnauthorizedAccessException ||
             (ex is OperationCanceledException && !token.IsCancellationRequested))
         {
             return writeStarted ? DriveTrashOutcome.Unknown : DriveTrashOutcome.Unavailable;

@@ -123,6 +123,8 @@ dotnet run --project src/FactoryFileRelay -- download-cleanup path/to/receive.ya
 
 加上 `--finalize` 可在資料清理後，將符合收尾資格的 `done.txt` 移入資源回收筒。完成檔有獨立的 SQLite 意圖，寫入結果不明時可再次以 `--finalize` 進行唯讀對帳。摘要以 `finalizedBatches` 和 `finalizationNeedsReview` 回報結果。空批次資料夾會保留。
 
+長期執行可用 `FFR_DRIVE_ACCESS_TOKEN_FILE` 指向受保護的絕對檔案路徑。由外部憑證管理程序取得短效 token，並原子替換只含一個 token 的檔案。每次 Drive 操作都會重新讀取；同一次條件清理的讀取與寫入使用相同 token。請只設定一種憑證來源。用 `service-check receive <receive.yaml> --cleanup` 可檢查目前帳號能否讀取且解析憑證來源；Drive 清理授權須另外驗收。
+
 接收 YAML 的 `maxParallel` 可限制同時執行的任務數（1 至 32，預設 1），適用於 YAML 版的 `download-once` 與 `download-watch`。並行時，摘要與輪替日誌會在整輪結束後按設定順序寫入。請確認各任務的 Drive 目錄實際獨立，包括 remote 別名及捷徑。
 
 ```powershell

@@ -10,6 +10,7 @@ public sealed class DriveConditionalTrashTests
     [InlineData("parent", "\"version-1\"", 200, "Confirmed", 2)]
     [InlineData("parent", "\"version-1\"", 412, "Conflict", 2)]
     [InlineData("parent", "\"version-1\"", 503, "Unknown", 2)]
+    [InlineData("parent", "\"version-1\"", 401, "Unavailable", 2)]
     [InlineData("other", "\"version-1\"", 200, "Conflict", 1)]
     [InlineData("parent", "W/\"version-1\"", 200, "Conflict", 1)]
     public async Task TrashesOnlyExpectedParentAndUsesObservedVersion(string parent, string etag, int writeStatus,
@@ -31,6 +32,16 @@ public sealed class DriveConditionalTrashTests
         Assert.Equal(DriveTrashOutcome.Conflict,
             await trash.TrashAsync("file", "parent", "photo.jpg", default, expectedSha256: new string('A', 64)));
         Assert.Equal(1, handler.Requests);
+    }
+
+    [Fact]
+    public async Task MissingCredentialDoesNotSendDriveRequest()
+    {
+        using var handler = new Handler("parent", "\"version-1\"", 200);
+        using var client = new HttpClient(handler);
+        var trash = new DriveConditionalTrash(client, _ => Task.FromException<string>(new FileNotFoundException()));
+        Assert.Equal(DriveTrashOutcome.Unavailable, await trash.TrashAsync("file", "parent", "photo.jpg", default));
+        Assert.Equal(0, handler.Requests);
     }
 
     private sealed class Handler(string parent, string etag, int writeStatus) : HttpMessageHandler

@@ -343,7 +343,8 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(incoming.FullName, member)));
             Assert.False(File.Exists(Path.Combine(incoming.FullName, "done.txt")));
 
-            var useCleanupCli = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN"));
+            var useCleanupCli = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN")) ||
+                !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN_FILE"));
             var receiveYaml = Path.Combine(fixture.FullName, "receive.yaml");
             if (useCleanupCli)
             {
@@ -356,6 +357,11 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                         driveFolder: {scope}
                     """);
                 using var cleanupOutput = new StringWriter();
+                using var credentialCheck = new StringWriter();
+                Assert.Equal(0, CliApplication.Run(["service-check", "receive", receiveYaml, "--cleanup"],
+                    credentialCheck, TextWriter.Null));
+                Assert.Contains("\"check\":\"cleanupCredential\",\"taskId\":null,\"failure\":null",
+                    credentialCheck.ToString());
                 Assert.Equal(0, CliApplication.Run(["download-cleanup", receiveYaml, "drive-receive-test"],
                     cleanupOutput, TextWriter.Null));
                 using var cleanup = System.Text.Json.JsonDocument.Parse(cleanupOutput.ToString());

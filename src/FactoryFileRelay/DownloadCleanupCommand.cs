@@ -19,12 +19,7 @@ internal static class DownloadCleanupCommand
             var config = ReceiveConfiguration.Load(args[1]);
             var task = config.Tasks.Find(item => item.TaskId.Equals(args[2], StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidDataException("Receive task is not configured.");
-            var token = Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN");
-            if (string.IsNullOrWhiteSpace(token) || token.Any(char.IsWhiteSpace))
-            {
-                error.WriteLine("A Drive access token is required in FFR_DRIVE_ACCESS_TOKEN.");
-                return 2;
-            }
+            var accessToken = DriveAccessTokenSource.FromEnvironment();
 
             using var state = StateSession.TryOpen(config.StateDirectory, createIfMissing: false);
             if (state is null)
@@ -37,7 +32,7 @@ internal static class DownloadCleanupCommand
             {
                 Timeout = TimeSpan.FromSeconds(30),
             };
-            var trash = new DriveConditionalTrash(api, _ => Task.FromResult(token));
+            var trash = new DriveConditionalTrash(api, accessToken);
             using var relay = new RcloneDownloadRelay(new Uri(config.RcEndpoint),
                 Environment.GetEnvironmentVariable("FFR_RC_USER") ?? "", Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "",
                 task.DriveFolder, task.DestinationRoot, trash: trash);

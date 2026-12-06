@@ -12,9 +12,10 @@ internal static class ServiceCheckCommand
     public static int Run(string[] args, TextWriter output, TextWriter error,
         Func<Uri, string, Task>? checkRemote = null)
     {
-        if (args is not (["service-check", "receive", _] or ["service-check", "upload", _, _, _]))
+        if (args is not (["service-check", "receive", _] or ["service-check", "receive", _, "--cleanup"]
+            or ["service-check", "upload", _, _, _]))
         {
-            error.WriteLine("Usage: FactoryFileRelay service-check receive <receive.yaml> | service-check upload <loopback-url> <scan.yaml> <state-directory>");
+            error.WriteLine("Usage: FactoryFileRelay service-check receive <receive.yaml> [--cleanup] | service-check upload <loopback-url> <scan.yaml> <state-directory>");
             return 2;
         }
 
@@ -30,6 +31,9 @@ internal static class ServiceCheckCommand
 
             int exit = 0;
             exit |= Check("stateWrite", null, () => VerifyDirectoryWrite(config.StateDirectory));
+            if (args is ["service-check", "receive", _, "--cleanup"])
+                exit |= Check("cleanupCredential", null, () =>
+                    DriveAccessTokenSource.FromEnvironment()(CancellationToken.None).GetAwaiter().GetResult());
             if (config.Log is { } options)
                 exit |= Check("logFiles", null, () =>
                     new TransferRollingLog(config.StateDirectory, options, config.Role).VerifyWritableFiles());
