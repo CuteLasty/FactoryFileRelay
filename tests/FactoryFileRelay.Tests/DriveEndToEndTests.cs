@@ -11,7 +11,7 @@ namespace FactoryFileRelay.Tests;
 
 public sealed class IsolatedDriveCleanupFactAttribute : FactAttribute
 {
-    public IsolatedDriveCleanupFactAttribute(bool load = false)
+    public IsolatedDriveCleanupFactAttribute(bool load = false, bool hundredFiles = false)
     {
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FFR_DRIVE_TEST_ROOT")) ||
             (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN")) &&
@@ -19,6 +19,8 @@ public sealed class IsolatedDriveCleanupFactAttribute : FactAttribute
             Skip = "Requires an isolated Drive root and a cleanup credential.";
         else if (load && Environment.GetEnvironmentVariable("FFR_DRIVE_TEST_LOAD") != "1")
             Skip = "Set FFR_DRIVE_TEST_LOAD=1 to transfer the larger workload.";
+        else if (hundredFiles && Environment.GetEnvironmentVariable("FFR_DRIVE_TEST_100_FILES") != "1")
+            Skip = "Set FFR_DRIVE_TEST_100_FILES=1 to transfer the 500 MiB workload.";
     }
 }
 
@@ -42,8 +44,13 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
         RunAsync(filesPerTask: 12, bytesPerFile: 5 * 1024 * 1024, autoCleanup: false, firstWaveSize: 6,
             waitForEligibility: true);
 
+    [IsolatedDriveCleanupFact(load: true, hundredFiles: true)]
+    public Task ParallelRelayMeasuresHundredFileBacklog() =>
+        RunAsync(filesPerTask: 50, bytesPerFile: 5 * 1024 * 1024, autoCleanup: false, firstWaveSize: 25,
+            waitForEligibility: true, timeoutMinutes: 45);
+
     private async Task RunAsync(int filesPerTask, int bytesPerFile, bool autoCleanup, int firstWaveSize = 0,
-        bool waitForEligibility = false)
+        bool waitForEligibility = false, int? timeoutMinutes = null)
     {
         var staggered = firstWaveSize > 0;
         var endpoint = new Uri(Required("FFR_DRIVE_TEST_RC_URL"));
@@ -61,7 +68,8 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
             Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{password}")));
         using var remote = new RcloneRc(endpoint, user, password, scope);
         var fixture = Directory.CreateTempSubdirectory("ffr-e2e-");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(waitForEligibility ? 12 : autoCleanup && !staggered ? 2 : 5));
+        using var timeout = new CancellationTokenSource(
+            TimeSpan.FromMinutes(timeoutMinutes ?? (waitForEligibility ? 12 : autoCleanup && !staggered ? 2 : 5)));
         var token = timeout.Token;
         var members = Enumerable.Range(1, filesPerTask).Select(i => $"nested/photo-{i:D3}.bin").ToArray();
         var firstWave = members.Take(firstWaveSize).ToArray();
@@ -114,8 +122,6 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 await CallAsync("operations/mkdir", $"{container}/{task}", token);
             var timing = Stopwatch.StartNew();
             await VerifyUploadRoundAsync(expected: staggered ? firstWaveSize : filesPerTask, secondWave: staggered);
-            if (staggered)
-                output.WriteLine($"Published backlog before receive: {tasks.Length * filesPerTask} files, {(long)tasks.Length * filesPerTask * bytesPerFile} bytes");
             output.WriteLine($"Two-task upload elapsed milliseconds: {timing.ElapsedMilliseconds}");
             timing.Restart();
             VerifyReceiveRound(expected: filesPerTask);
@@ -181,16 +187,19 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
             using var worker = Process.Start(start)!;
             try
             {
+                var round = Stopwatch.StartNew();
                 var first = await ReadSummariesAsync(expected);
                 List<string>? second = null;
                 if (secondWave)
                 {
+                    ReportBacklog(1, expected, round.ElapsedMilliseconds);
                     var modified = waitForEligibility ? DateTime.UtcNow : DateTime.UtcNow.AddMinutes(-2);
                     foreach (var task in tasks)
                         foreach (var member in secondWaveMembers)
                             File.SetLastWriteTimeUtc(SourcePath(task, member), modified);
                     var next = Stopwatch.StartNew();
                     second = await ReadSummariesAsync(secondWaveMembers.Length);
+                    ReportBacklog(2, expected + secondWaveMembers.Length, next.ElapsedMilliseconds);
                     if (waitForEligibility)
                     {
                         var eligibilityWait = TimeSpan.FromMinutes(1).TotalMilliseconds;
@@ -280,10 +289,17 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
 
         string SourcePath(string task, string member) => Path.Combine(fixture.FullName, $"out-{task}", member);
 
+        void ReportBacklog(int round, int filesPerTaskInBacklog, long elapsedMilliseconds)
+        {
+            var files = tasks.Length * filesPerTaskInBacklog;
+            output.WriteLine($"Round {round}: accumulated {files} published files, {(long)files * bytesPerFile} bytes; elapsed milliseconds: {elapsedMilliseconds}");
+        }
+
         void VerifyCleanupRound(int expected)
         {
             foreach (var task in tasks)
             {
+                var timing = Stopwatch.StartNew();
                 using var stdout = new StringWriter();
                 using var stderr = new StringWriter();
                 Assert.Equal(0, CliApplication.Run(["download-cleanup", receiveYaml, task, "--finalize"], stdout, stderr));
@@ -291,6 +307,8 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 using var summary = JsonDocument.Parse(stdout.ToString());
                 Assert.Equal(expected, summary.RootElement.GetProperty("completed").GetInt32());
                 Assert.Equal(expected == 0 ? 0 : staggered ? 2 : 1, summary.RootElement.GetProperty("finalizedBatches").GetInt32());
+                if (expected > 0)
+                    output.WriteLine($"Task {task} cleanup elapsed milliseconds: {timing.ElapsedMilliseconds}");
             }
         }
 
