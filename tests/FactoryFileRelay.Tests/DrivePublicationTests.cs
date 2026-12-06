@@ -350,7 +350,21 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                 Assert.True(state.Store.TryBegin(key with { Operation = WorkOperation.Cleanup },
                     System.Text.Json.JsonSerializer.Serialize(target)));
             }
-            await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}/{member}" });
+            if (Environment.GetEnvironmentVariable("FFR_DRIVE_TEST_ACCESS_TOKEN") is { Length: > 0 } testToken)
+            {
+                var parent = Assert.Single(await relay.ListPublicationAsync(batch, true, default),
+                    item => item.IsDir && item.Path == "nested");
+                using var api = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
+                var trash = new DriveConditionalTrash(api, _ => Task.FromResult(testToken));
+                Assert.Equal(DriveTrashOutcome.Conflict,
+                    await trash.TrashAsync(remote.ID!, directory.ID!, "synthetic.bin", default));
+                Assert.Equal(DriveTrashOutcome.Confirmed,
+                    await trash.TrashAsync(remote.ID!, parent.ID!, "synthetic.bin", default));
+            }
+            else
+            {
+                await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}/{member}" });
+            }
             using var recoveryOutput = new StringWriter();
             Assert.Equal(0, CliApplication.Run(["download-once", endpoint.AbsoluteUri, scope, "drive-receive-test",
                 incoming.FullName, receivingState.FullName], recoveryOutput, TextWriter.Null));
