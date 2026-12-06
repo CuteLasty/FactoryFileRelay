@@ -35,6 +35,8 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRela
             string.IsNullOrWhiteSpace(target.DirectoryId) || string.IsNullOrWhiteSpace(target.ObjectId) ||
             target.RelativePath != relativePath)
             throw new InvalidOperationException("Cleanup scope or identity differs from the landing record.");
+        if (target.CompletionMarker && BatchCompletion.IsReservedPath(relativePath))
+            return RelayCleanupStatus.NeedsReview;
 
         var key = landingKey with { Operation = WorkOperation.Cleanup };
         var prior = store.Find(key);
@@ -45,7 +47,7 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRela
         if (prior?.Status == WorkStatus.NeedsReview)
             return RelayCleanupStatus.NeedsReview;
 
-        var observed = await ObserveAsync(target, token);
+        var observed = await ObserveAsync(taskId, target, requireCompleteManifest: prior is null, token);
         if (prior is null)
         {
             if (observed != TargetObservation.Present)
@@ -61,7 +63,7 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRela
             {
                 return RelayCleanupStatus.NeedsReview;
             }
-            observed = await ObserveAsync(target, token);
+            observed = await ObserveAsync(taskId, target, requireCompleteManifest: false, token);
         }
 
         if (observed != TargetObservation.Absent)
@@ -71,12 +73,15 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRela
         return RelayCleanupStatus.Completed;
     }
 
-    private async Task<TargetObservation> ObserveAsync(RelayCleanupTarget target, CancellationToken token)
+    private async Task<TargetObservation> ObserveAsync(string taskId, RelayCleanupTarget target,
+        bool requireCompleteManifest, CancellationToken token)
     {
         var name = target.CompletionMarker ? target.BatchId : target.BatchId + "_done";
         if (!IsSameBatch(await relay.ListPublicationAsync("", false, token), target, name))
             return TargetObservation.Ambiguous;
         var entries = await relay.ListPublicationAsync(name, true, token);
+        if (target.CompletionMarker && !await VerifyManifestAsync(taskId, target, entries, requireCompleteManifest, token))
+            return TargetObservation.Ambiguous;
         var matches = entries.Where(item => item.ID == target.ObjectId ||
             item.Path.Equals(target.RelativePath, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (!IsSameBatch(await relay.ListPublicationAsync("", false, token), target, name))
@@ -88,6 +93,31 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRela
                 TargetObservation.Present,
             _ => TargetObservation.Ambiguous,
         };
+    }
+
+    private async Task<bool> VerifyManifestAsync(string taskId, RelayCleanupTarget target,
+        IReadOnlyList<RcItem> entries, bool requireCompleteManifest, CancellationToken token)
+    {
+        if (relay is not IDownloadStagingRelay staging || relay is not IBatchCompletionReader reader ||
+            BatchCompletion.FindMarker(entries) is not { } marker ||
+            entries.Count(item => item.ID == marker.ID) != 1)
+            return false;
+
+        var journal = new ReceiveManifestJournal(store, staging, taskId);
+        try
+        {
+            var data = await reader.ReadCompletionAsync(target.BatchId, token);
+            if (marker.Size != data.Length || !journal.HasIdentity(target.BatchId, target.DirectoryId, marker.ID!, data))
+                return false;
+            var manifest = BatchCompletion.Decode(data, target.BatchId, target.DirectoryId);
+            return manifest.Members.Any(member => member.Path == target.RelativePath) &&
+                (!requireCompleteManifest || journal.Matches(
+                    target.BatchId, target.DirectoryId, marker.ID!, data, manifest, entries));
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
     }
 
     private static bool IsSameBatch(IReadOnlyList<RcItem> entries, RelayCleanupTarget target, string name)

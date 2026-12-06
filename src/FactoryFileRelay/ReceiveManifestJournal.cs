@@ -51,6 +51,10 @@ internal sealed class ReceiveManifestJournal(WorkStore store, IDownloadStagingRe
             throw new InvalidOperationException("Receive manifest intent already exists.");
     }
 
+    public bool HasIdentity(string batchId, string directoryId, string markerId, byte[] data) =>
+        store.Find(Key(batchId)) is { } saved &&
+        JsonSerializer.Deserialize<Identity>(saved.Intent) == Identify(directoryId, markerId, data);
+
     private Identity Identify(string directoryId, string markerId, byte[] data) =>
         new(relay.Scope, Path.TrimEndingDirectorySeparator(Path.GetFullPath(relay.LocalRoot)),
             directoryId, markerId, Convert.ToHexString(SHA256.HashData(data)));

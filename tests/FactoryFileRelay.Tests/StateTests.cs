@@ -729,11 +729,20 @@ public sealed class StateTests : IDisposable
         {
             var result = LandSecond(state.Store, relay);
             Assert.Equal(DownloadLandingStatus.Delivered, result.Status);
+            relay.ReplaceMarker = true;
+            Assert.Equal(RelayCleanupStatus.NeedsReview, Clean(state.Store, relay, landed));
+            Assert.Equal(0, relay.Deletes);
+            Assert.Null(state.Store.Find(landed with { Operation = WorkOperation.Cleanup }));
+            relay.ReplaceMarker = false;
             Assert.Equal(RelayCleanupStatus.NeedsReview, Clean(state.Store, relay, landed));
             Assert.Equal(1, relay.Deletes);
         }
         using var reopened = StateSession.TryOpen(directory.FullName)!;
         Assert.Empty(RunCycle(reopened.Store, relay).Files);
+        relay.ReplaceMarker = true;
+        Assert.Equal(RelayCleanupStatus.NeedsReview, Clean(reopened.Store, relay, landed));
+        Assert.Equal(WorkStatus.Pending, reopened.Store.Find(landed with { Operation = WorkOperation.Cleanup })!.Status);
+        relay.ReplaceMarker = false;
         Assert.Equal(RelayCleanupStatus.Completed, Clean(reopened.Store, relay, landed));
         Assert.Equal(1, relay.Deletes);
 
