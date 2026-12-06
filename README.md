@@ -2,7 +2,7 @@
 
 透過 Google Drive 暫存區在廠區間搬運檔案。工具驗證傳輸結果，確認檔案在目的端落地後清理中繼檔，並支援中斷後恢復。
 
-目前可載入多任務 YAML、掃描來源照片，並透過 rclone RC 執行單輪上傳、發布和下載。來源清理與實際中繼刪除仍待接入。
+目前可載入多任務 YAML、掃描來源照片，並透過 rclone RC 執行單輪上傳、發布和下載。可選擇在發布後刪除來源，實際中繼刪除仍待接入。
 
 ## 快速入門
 
@@ -35,6 +35,8 @@ dotnet run --project src/FactoryFileRelay -- upload-stage-once http://127.0.0.1:
 ```powershell
 dotnet run --project src/FactoryFileRelay -- upload-once http://127.0.0.1:5572/ path/to/scan.yaml path/to/state product-a
 ```
+
+來源預設保留。要啟用刪除，在指定任務設定 `deleteSourceAfterPublish: true`。此設定也適用同一來源和 Drive 範圍內，已確認發布但尚未清理的歷史批次。清理會保留已變動的來源，並可在下次 `upload-once` 接續。避免其他程式寫入來源子目錄中的 `.factoryfilerelay-cleanup`。回傳碼 `4` 時，查看輸出的 `sourceCleanup`，以辨識待查或暫時無法清理的成員。
 
 將 [範例設定](examples/scan.yaml) 複製至你的設定目錄，調整各任務的來源與 Drive 目錄，再從儲存庫根目錄執行：
 

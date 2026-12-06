@@ -299,6 +299,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                     sourceRoot: source
                     driveFolder: {scope}
                     waitMinutes: 0
+                    deleteSourceAfterPublish: true
                 """);
             var batch = RunStaging();
             Assert.Equal(batch, RunStaging());
@@ -321,7 +322,12 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             Assert.Equal(0, CliApplication.Run(["upload-once", endpoint.AbsoluteUri, yaml, stateDirectory, "drive-upload-test"],
                 publishOutput, TextWriter.Null));
             using (var published = System.Text.Json.JsonDocument.Parse(publishOutput.ToString()))
+            {
                 Assert.Equal(1, published.RootElement.GetProperty("publishedFiles").GetInt32());
+                Assert.Equal("Completed", Assert.Single(published.RootElement.GetProperty("sourceCleanup").EnumerateArray())
+                    .GetProperty("status").GetString());
+            }
+            Assert.False(File.Exists(path));
             Assert.Equal(directory.ID, Assert.Single(await relay.ListPublicationAsync("", false, default)).ID);
             var received = Assert.Single(await new DownloadBatchPlanner(receiver).DiscoverAsync(default));
             Assert.True(received.CompletionMarker);

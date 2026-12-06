@@ -9,6 +9,7 @@ internal sealed record UploadCycleBatch(string BatchId, int Members, bool Resume
 internal sealed record UploadCycleResult(IReadOnlyList<UploadCycleBatch> Batches, UploadPlanningStatus Planning,
     UploadCycleFailure? PlanningFailure = null)
 {
+    public IReadOnlyList<SourceDeletion> SourceCleanup { get; init; } = [];
     public int PublishedFiles => Batches.Where(batch => batch.Publication?.Status == BatchPublicationStatus.Published)
         .Sum(batch => batch.Members);
 }
@@ -33,7 +34,7 @@ internal sealed class UploadCycle(WorkStore store, IUploadTransferRelay relay, T
             var result = await PublishAsync(batch, resumed: true);
             results.Add(result);
             if (result.Publication?.Status != BatchPublicationStatus.Published)
-                return new(results, UploadPlanningStatus.Deferred);
+                return await FinishAsync(UploadPlanningStatus.Deferred);
         }
 
         token.ThrowIfCancellationRequested();
@@ -44,17 +45,23 @@ internal sealed class UploadCycle(WorkStore store, IUploadTransferRelay relay, T
         }
         catch (InvalidDataException)
         {
-            return new(results, UploadPlanningStatus.Failed, UploadCycleFailure.InvalidData);
+            return await FinishAsync(UploadPlanningStatus.Failed, UploadCycleFailure.InvalidData);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new(results, UploadPlanningStatus.Failed, UploadCycleFailure.LocalIo);
+            return await FinishAsync(UploadPlanningStatus.Failed, UploadCycleFailure.LocalIo);
         }
 
         if (next is null)
-            return new(results, UploadPlanningStatus.NoCandidates);
+            return await FinishAsync(UploadPlanningStatus.NoCandidates);
         results.Add(await PublishAsync(next, resumed: false));
-        return new(results, UploadPlanningStatus.Created);
+        return await FinishAsync(UploadPlanningStatus.Created);
+
+        async Task<UploadCycleResult> FinishAsync(UploadPlanningStatus status, UploadCycleFailure? failure = null) =>
+            new(results, status, failure)
+            {
+                SourceCleanup = await new UploadSourceCleanup(store).RunAsync(task, token),
+            };
 
         async Task<UploadCycleBatch> PublishAsync(UploadBatchPlan batch, bool resumed)
         {

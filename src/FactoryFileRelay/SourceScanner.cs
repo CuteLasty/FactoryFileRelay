@@ -26,7 +26,8 @@ internal sealed class SourceScanner(TimeProvider clock)
                     continue;
                 if (entry is DirectoryInfo child)
                 {
-                    pending.Push(child);
+                    if (!child.Name.Equals(UploadSourceCleanup.HoldingDirectory, StringComparison.OrdinalIgnoreCase))
+                        pending.Push(child);
                     continue;
                 }
 

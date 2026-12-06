@@ -43,6 +43,10 @@ internal static class UploadStageCommand
                 output.WriteLine(JsonSerializer.Serialize(new
                 {
                     taskId = task.TaskId, planning = result.Planning.ToString(), publishedFiles = result.PublishedFiles,
+                    sourceCleanup = result.SourceCleanup.Select(item => new
+                    {
+                        batchId = item.BatchId, relativePath = item.RelativePath, status = item.Status.ToString(),
+                    }),
                     batches = result.Batches.Select(batch => new
                     {
                         batchId = batch.BatchId, members = batch.Members, resumed = batch.Resumed,
@@ -51,7 +55,8 @@ internal static class UploadStageCommand
                     }),
                 }));
                 return result.Planning is UploadPlanningStatus.Failed or UploadPlanningStatus.Deferred ||
-                    result.Batches.Any(batch => batch.Publication?.Status != BatchPublicationStatus.Published) ? 4 : 0;
+                    result.Batches.Any(batch => batch.Publication?.Status != BatchPublicationStatus.Published) ||
+                    result.SourceCleanup.Any(item => item.Status != SourceDeletionStatus.Completed) ? 4 : 0;
             }
             var pending = state.Store.PendingUploadBatches(task.TaskId);
             if (pending.Any(batch => batch.SourceRoot != task.SourceRoot || batch.DriveFolder != task.DriveFolder))

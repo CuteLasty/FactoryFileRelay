@@ -912,6 +912,7 @@ public sealed class StateTests : IDisposable
         var task = new ScanTask { TaskId = "product", SourceRoot = root.FullName, DriveFolder = "drive:relay/a" };
         var relay = new UploadRelay(root.FullName, scenario);
         var clock = new BatchClock();
+        task.DeleteSourceAfterPublish = scenario == "missing-hash";
         string batchId;
         using (var state = StateSession.TryOpen(directory.FullName)!)
         {
@@ -922,6 +923,7 @@ public sealed class StateTests : IDisposable
             Assert.False(batch.Resumed);
             Assert.Equal(firstStatus, batch.Publication!.Status.ToString());
             Assert.Equal(scenario == "success" ? 2 : 0, initial.PublishedFiles);
+            Assert.Empty(initial.SourceCleanup);
         }
 
         if (scenario == "missing-hash")
@@ -943,6 +945,53 @@ public sealed class StateTests : IDisposable
             Assert.Null(reopened.Store.Find(new(WorkOperation.Upload, task.TaskId, "", "new.jpg")));
         Assert.Equal(scenario == "rename-lost" ? 2 : 0, resumed.PublishedFiles);
         Assert.True(File.Exists(Path.Combine(nested.FullName, "second.jpg")));
+    }
+
+    [Fact]
+    public void UploadSourceCleanup_RecoversAfterMoveAndDeleteAndPreservesReplacements()
+    {
+        var root = directory.CreateSubdirectory("source-cleanup");
+        var task = new ScanTask { TaskId = "product", SourceRoot = root.FullName, DriveFolder = "drive:relay/a" };
+        var relay = new MarkerRelay(root.FullName) { LoseWriteResponse = false };
+        var clock = new BatchClock();
+        string[] members = ["moved.jpg", "already-deleted.jpg", "changed.jpg", "unchanged.jpg"];
+        foreach (var member in members)
+            File.WriteAllText(Path.Combine(root.FullName, member), member);
+
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+        {
+            var result = RunUploadCycle(state.Store, relay, clock, task);
+            Assert.Empty(result.SourceCleanup);
+            Assert.Equal(members.Length, result.PublishedFiles);
+            var batch = Assert.Single(result.Batches).BatchId;
+            foreach (var member in members.Take(2))
+            {
+                var key = new WorkKey(WorkOperation.SourceCleanup, task.TaskId, batch, member);
+                var upload = state.Store.Find(key with { Operation = WorkOperation.UploadTransfer })!;
+                Assert.True(state.Store.TryBegin(key, upload.Intent));
+                var source = Path.Combine(root.FullName, member);
+                var holding = UploadSourceCleanup.GetHoldingPath(source, key);
+                Directory.CreateDirectory(Path.GetDirectoryName(holding)!);
+                File.Move(source, holding);
+                if (member == "already-deleted.jpg")
+                    File.Delete(holding);
+            }
+        }
+
+        File.WriteAllText(Path.Combine(root.FullName, "moved.jpg"), "replacement");
+        File.WriteAllText(Path.Combine(root.FullName, "changed.jpg"), "changed after publication");
+        task.DeleteSourceAfterPublish = true;
+        using var reopened = StateSession.TryOpen(directory.FullName)!;
+        var resumed = RunUploadCycle(reopened.Store, relay, clock, task);
+        Assert.Equal(3, resumed.SourceCleanup.Count(item => item.Status == SourceDeletionStatus.Completed));
+        Assert.Equal("changed.jpg", Assert.Single(resumed.SourceCleanup,
+            item => item.Status == SourceDeletionStatus.NeedsReview).RelativePath);
+        Assert.Equal("replacement", File.ReadAllText(Path.Combine(root.FullName, "moved.jpg")));
+        Assert.Equal("changed after publication", File.ReadAllText(Path.Combine(root.FullName, "changed.jpg")));
+        Assert.False(File.Exists(Path.Combine(root.FullName, "unchanged.jpg")));
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(root.FullName, UploadSourceCleanup.HoldingDirectory)));
+        Assert.Equal("changed.jpg", Assert.Single(RunUploadCycle(reopened.Store, relay, clock, task).SourceCleanup).RelativePath);
+        Assert.Equal(members.Length, relay.Copies.Count);
     }
 
     [Fact]
@@ -1067,6 +1116,7 @@ public sealed class StateTests : IDisposable
     {
         private byte[]? marker;
         public int Writes { get; private set; }
+        public bool LoseWriteResponse { get; init; } = true;
         public bool HideMember { get; set; }
         public bool PartialMarker { get; set; }
 
@@ -1074,7 +1124,9 @@ public sealed class StateTests : IDisposable
         {
             Writes++;
             marker = contents;
-            throw new RcException("operations/copyfile", RcFailure.OutcomeUnknown);
+            return LoseWriteResponse
+                ? Task.FromException(new RcException("operations/copyfile", RcFailure.OutcomeUnknown))
+                : Task.CompletedTask;
         }
 
         public Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token) =>

@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace FactoryFileRelay;
 
-internal enum WorkOperation { Upload, Landing, Cleanup, Publication, UploadBatch, UploadTransfer, LandingRename, LandingReplace, DiscoveryRetry }
+internal enum WorkOperation { Upload, Landing, Cleanup, Publication, UploadBatch, UploadTransfer, LandingRename, LandingReplace, DiscoveryRetry, SourceCleanup }
 internal enum WorkStatus { Pending, Completed, NeedsReview, Skipped }
 
 internal sealed record WorkKey(WorkOperation Operation, string TaskId, string BatchId, string RelativePath);
@@ -146,15 +146,35 @@ internal sealed class WorkStore(SqliteConnection connection)
         return record is null ? null : ReadUploadBatch(record.Intent);
     }
 
-    public IReadOnlyList<UploadBatchPlan> PendingUploadBatches(string taskId)
+    public IReadOnlyList<UploadBatchPlan> PendingUploadBatches(string taskId) =>
+        ReadUploadBatches(taskId, """
+            SELECT intent FROM work WHERE operation = 'UploadBatch' AND task_id = $task AND status = 'Pending'
+            ORDER BY batch_id
+            """);
+
+    public IReadOnlyList<UploadBatchPlan> UploadBatchesAwaitingSourceCleanup(string taskId) =>
+        ReadUploadBatches(taskId, """
+            SELECT batch.intent FROM work AS batch
+            JOIN work AS publication ON publication.task_id = batch.task_id AND publication.batch_id = batch.batch_id
+                AND publication.operation = 'Publication' AND publication.status = 'Completed'
+            WHERE batch.operation = 'UploadBatch' AND batch.task_id = $task AND batch.status = 'Completed'
+                AND EXISTS (
+                    SELECT 1 FROM work AS member WHERE member.operation = 'Upload' AND member.task_id = batch.task_id
+                        AND member.intent = batch.batch_id AND NOT EXISTS (
+                            SELECT 1 FROM work AS cleanup WHERE cleanup.operation = 'SourceCleanup'
+                                AND cleanup.task_id = batch.task_id AND cleanup.batch_id = batch.batch_id
+                                AND cleanup.relative_path = member.relative_path AND cleanup.status = 'Completed'
+                        )
+                )
+            ORDER BY batch.batch_id
+            """);
+
+    private IReadOnlyList<UploadBatchPlan> ReadUploadBatches(string taskId, string sql)
     {
         if (!TaskIdentity.IsValid(taskId))
             throw new ArgumentException("Invalid task ID.", nameof(taskId));
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT intent FROM work WHERE operation = 'UploadBatch' AND task_id = $task AND status = 'Pending'
-            ORDER BY batch_id
-            """;
+        command.CommandText = sql;
         command.Parameters.AddWithValue("$task", taskId);
         using var reader = command.ExecuteReader();
         var batches = new List<UploadBatchPlan>();

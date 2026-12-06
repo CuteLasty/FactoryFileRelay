@@ -116,6 +116,7 @@ internal sealed class ScanTask
     public string SourceRoot { get; set; } = "";
     public string DriveFolder { get; set; } = "";
     public int WaitMinutes { get; set; } = 5;
+    public bool DeleteSourceAfterPublish { get; set; }
     public List<string>? Include { get; set; }
     public List<string>? Exclude { get; set; }
 
