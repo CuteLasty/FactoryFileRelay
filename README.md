@@ -16,6 +16,8 @@ dotnet run --project src/FactoryFileRelay
 
 隔離 Drive 的雙角色端到端案例為 `ParallelUploadAndReceiveKeepMatchingNamesIsolatedAndCleanAcrossReruns`。執行環境須提供既有的隔離 RC 設定（`FFR_DRIVE_TEST_ROOT`、`FFR_DRIVE_TEST_RC_URL`、`FFR_RC_USER`、`FFR_RC_PASSWORD`）和清理憑證來源。案例會在隔離根目錄建立專屬合成資料目錄，跑兩個同名檔的上傳、接收及清理，最後移除該案例建立的資料。
 
+若要量測接近現場單檔大小的合成負載，另設 `FFR_DRIVE_TEST_LOAD=1` 並執行 `ParallelRelayMeasuresMultiFileImageSizeWorkload`。案例為兩個任務、各 3 個 5 MiB 合成檔，分別量測發布、接收及清理耗時，並核對 SHA-256 與重跑結果。
+
 較窄的 `InterruptedRcWriteUsesSavedIntentAcrossRestart` 案例只需隔離 RC 設定。它取消上傳端的 RC 呼叫、重開狀態，再確認真正的 Drive 寫入已完成時能對帳，未送出的寫入結果不明時會保留待處理。
 
 `StoppingDedicatedRcloneDuringUploadLeavesUnconfirmedBatchForReadOnlyRecovery` 需要隔離 Drive 根目錄及 `FFR_DRIVE_TEST_RCLONE_EXE`（rclone 的絕對路徑）。測試自行啟動專用 loopback RC，確認傳輸已有部分進度後，只停止並重啟該測試程序，再核對原批次與清理測試資料。

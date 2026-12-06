@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Xunit;
@@ -10,12 +11,14 @@ namespace FactoryFileRelay.Tests;
 
 public sealed class IsolatedDriveCleanupFactAttribute : FactAttribute
 {
-    public IsolatedDriveCleanupFactAttribute()
+    public IsolatedDriveCleanupFactAttribute(bool load = false)
     {
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FFR_DRIVE_TEST_ROOT")) ||
             (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN")) &&
                 string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN_FILE"))))
             Skip = "Requires an isolated Drive root and a cleanup credential.";
+        else if (load && Environment.GetEnvironmentVariable("FFR_DRIVE_TEST_LOAD") != "1")
+            Skip = "Set FFR_DRIVE_TEST_LOAD=1 to transfer the larger workload.";
     }
 }
 
@@ -23,7 +26,14 @@ public sealed class IsolatedDriveCleanupFactAttribute : FactAttribute
 public sealed class DriveEndToEndTests(ITestOutputHelper output)
 {
     [IsolatedDriveCleanupFact]
-    public async Task ParallelUploadAndReceiveKeepMatchingNamesIsolatedAndCleanAcrossReruns()
+    public Task ParallelUploadAndReceiveKeepMatchingNamesIsolatedAndCleanAcrossReruns() =>
+        RunAsync(filesPerTask: 1, bytesPerFile: 9, autoCleanup: true);
+
+    [IsolatedDriveCleanupFact(load: true)]
+    public Task ParallelRelayMeasuresMultiFileImageSizeWorkload() =>
+        RunAsync(filesPerTask: 3, bytesPerFile: 5 * 1024 * 1024, autoCleanup: false);
+
+    private async Task RunAsync(int filesPerTask, int bytesPerFile, bool autoCleanup)
     {
         var endpoint = new Uri(Required("FFR_DRIVE_TEST_RC_URL"));
         var root = Required("FFR_DRIVE_TEST_ROOT");
@@ -40,10 +50,11 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
             Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{password}")));
         using var remote = new RcloneRc(endpoint, user, password, scope);
         var fixture = Directory.CreateTempSubdirectory("ffr-e2e-");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(autoCleanup ? 2 : 5));
         var token = timeout.Token;
-        const string member = "nested/photo.bin";
+        var members = Enumerable.Range(1, filesPerTask).Select(i => $"nested/photo-{i}.bin").ToArray();
         string[] tasks = ["product-a", "product-b"];
+        var hashes = new Dictionary<(string Task, string Member), byte[]>();
         var uploadYaml = Path.Combine(fixture.FullName, "scan.yaml");
         var receiveYaml = Path.Combine(fixture.FullName, "receive.yaml");
         var uploadState = fixture.CreateSubdirectory("upload-state").FullName;
@@ -54,9 +65,14 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
         {
             foreach (var task in tasks)
             {
-                var nested = fixture.CreateSubdirectory($"out-{task}/nested");
+                fixture.CreateSubdirectory($"out-{task}/nested");
                 fixture.CreateSubdirectory($"in-{task}");
-                await File.WriteAllTextAsync(Path.Combine(nested.FullName, "photo.bin"), task, token);
+                foreach (var member in members)
+                {
+                    var payload = RandomNumberGenerator.GetBytes(bytesPerFile);
+                    hashes.Add((task, member), SHA256.HashData(payload));
+                    await File.WriteAllBytesAsync(Path.Combine(fixture.FullName, $"out-{task}", member), payload, token);
+                }
             }
             await File.WriteAllTextAsync(uploadYaml, "tasks:\n" + string.Join('\n', tasks.Select(task => $"""
                   - taskId: {task}
@@ -68,7 +84,7 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 rcEndpoint: {endpoint.AbsoluteUri}
                 stateDirectory: receive-state
                 maxParallel: 2
-                cleanupAfterReceive: true
+                cleanupAfterReceive: {(autoCleanup ? "true" : "false")}
                 tasks:
                 """ + "\n" + string.Join('\n', tasks.Select(task => $"""
                   - taskId: {task}
@@ -81,20 +97,32 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
             foreach (var task in tasks)
                 await CallAsync("operations/mkdir", $"{container}/{task}", token);
             var timing = Stopwatch.StartNew();
-            await VerifyUploadRoundAsync(expected: 1);
+            await VerifyUploadRoundAsync(expected: filesPerTask);
             output.WriteLine($"Two-task upload round elapsed milliseconds: {timing.ElapsedMilliseconds}");
             timing.Restart();
-            VerifyReceiveRound(expected: 1);
-            output.WriteLine($"Two-task receive and cleanup round elapsed milliseconds: {timing.ElapsedMilliseconds}");
+            VerifyReceiveRound(expected: filesPerTask);
+            output.WriteLine($"Two-task receive{(autoCleanup ? " and cleanup" : "")} round elapsed milliseconds: {timing.ElapsedMilliseconds}");
+            if (!autoCleanup)
+            {
+                timing.Restart();
+                VerifyCleanupRound(expected: filesPerTask);
+                output.WriteLine($"Two-task cleanup elapsed milliseconds: {timing.ElapsedMilliseconds}");
+            }
             await VerifyUploadRoundAsync(expected: 0);
             VerifyReceiveRound(expected: 0);
+            if (!autoCleanup)
+                VerifyCleanupRound(expected: 0);
             foreach (var task in tasks)
             {
                 var incoming = Path.Combine(fixture.FullName, $"in-{task}");
-                Assert.Equal(Path.Combine(incoming, member.Replace('/', Path.DirectorySeparatorChar)),
-                    Assert.Single(Directory.EnumerateFiles(incoming, "*", SearchOption.AllDirectories)));
-                Assert.Equal(task, await File.ReadAllTextAsync(Path.Combine(incoming, member), token));
-                Assert.Equal(task, await File.ReadAllTextAsync(Path.Combine(fixture.FullName, $"out-{task}", member), token));
+                Assert.Equal(members.Select(member => Path.Combine(incoming, member.Replace('/', Path.DirectorySeparatorChar))),
+                    Directory.EnumerateFiles(incoming, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
+                foreach (var member in members)
+                {
+                    var expected = hashes[(task, member)];
+                    Assert.Equal(expected, await HashAsync(Path.Combine(incoming, member)));
+                    Assert.Equal(expected, await HashAsync(Path.Combine(fixture.FullName, $"out-{task}", member)));
+                }
             }
             Assert.All(await remote.ListPublicationAsync("", true, token), item => Assert.True(item.IsDir));
         }
@@ -142,6 +170,7 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                     using var summary = JsonDocument.Parse(line);
                     Assert.Equal(task, summary.RootElement.GetProperty("taskId").GetString());
                     Assert.Equal(expected, summary.RootElement.GetProperty("publishedFiles").GetInt32());
+                    Assert.Equal((decimal)expected * bytesPerFile, summary.RootElement.GetProperty("publishedBytes").GetDecimal());
                 }
                 worker.StandardInput.Close();
                 await worker.WaitForExitAsync(token);
@@ -179,9 +208,33 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 using var summary = JsonDocument.Parse(rows[index]);
                 Assert.Equal(tasks[index], summary.RootElement.GetProperty("taskId").GetString());
                 Assert.Equal(expected, summary.RootElement.GetProperty("delivered").GetInt32());
-                Assert.Equal(expected, summary.RootElement.GetProperty("cleanedFiles").GetInt32());
-                Assert.Equal(expected, summary.RootElement.GetProperty("finalizedBatches").GetInt32());
+                Assert.Equal((decimal)expected * bytesPerFile, summary.RootElement.GetProperty("deliveredBytes").GetDecimal());
+                if (autoCleanup)
+                {
+                    Assert.Equal(expected, summary.RootElement.GetProperty("cleanedFiles").GetInt32());
+                    Assert.Equal(expected == 0 ? 0 : 1, summary.RootElement.GetProperty("finalizedBatches").GetInt32());
+                }
             }
+        }
+
+        void VerifyCleanupRound(int expected)
+        {
+            foreach (var task in tasks)
+            {
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                Assert.Equal(0, CliApplication.Run(["download-cleanup", receiveYaml, task, "--finalize"], stdout, stderr));
+                Assert.Empty(stderr.ToString());
+                using var summary = JsonDocument.Parse(stdout.ToString());
+                Assert.Equal(expected, summary.RootElement.GetProperty("completed").GetInt32());
+                Assert.Equal(expected == 0 ? 0 : 1, summary.RootElement.GetProperty("finalizedBatches").GetInt32());
+            }
+        }
+
+        async Task<byte[]> HashAsync(string path)
+        {
+            await using var stream = File.OpenRead(path);
+            return await SHA256.HashDataAsync(stream, token);
         }
 
         async Task CallAsync(string operation, string path, CancellationToken cancellation)
