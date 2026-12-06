@@ -467,6 +467,22 @@ public sealed class StateTests : IDisposable
     }
 
     [Fact]
+    public void RelayCleanupCanRetryAfterWriteWasDefinitivelyRejected()
+    {
+        var landing = new WorkKey(WorkOperation.Landing, "receive", "123", "nested/photo.jpg");
+        var cleanup = landing with { Operation = WorkOperation.Cleanup };
+        var relay = new CleanupRelay("skipped") { RejectWrite = true };
+        using var state = StateSession.TryOpen(directory.FullName)!;
+        var skip = new LandingSkipIntent(relay.Scope, directory.FullName, "batch-id", "file-id", landing.RelativePath);
+        Assert.True(state.Store.TryRecordLandingSkip(landing, System.Text.Json.JsonSerializer.Serialize(skip)));
+        Assert.Equal(RelayCleanupStatus.NeedsReview, Clean(state.Store, relay, landing));
+        Assert.Null(state.Store.Find(cleanup));
+        relay.RejectWrite = false;
+        Assert.Equal(RelayCleanupStatus.Completed, Clean(state.Store, relay, landing));
+        Assert.Equal(1, relay.Deletes);
+    }
+
+    [Fact]
     public void DownloadCycle_ContinuesAfterOneFileFailsAndRecoversPendingCleanupWithoutDiscovery()
     {
         var root = directory.CreateSubdirectory("cycle");
@@ -955,11 +971,14 @@ public sealed class StateTests : IDisposable
         public string Scope => "drive:relay/a";
         public int Deletes { get; private set; }
         public Action? BeforeDelete { get; set; }
+        public bool RejectWrite { get; set; }
 
         public Task DeleteFileAsync(RelayCleanupTarget target, CancellationToken token)
         {
             BeforeDelete?.Invoke();
             Assert.Equal(new RelayCleanupTarget(Scope, "123", "batch-id", "nested/photo.jpg", "file-id"), target);
+            if (RejectWrite)
+                throw new CleanupWriteRejectedException();
             Deletes++;
             if (scenario == "replaced-after-delete")
                 file = file! with { ID = "other-id" };

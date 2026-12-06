@@ -343,26 +343,33 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(incoming.FullName, member)));
             Assert.False(File.Exists(Path.Combine(incoming.FullName, "done.txt")));
 
-            using (var state = StateSession.TryOpen(receivingState.FullName)!)
+            var useCleanupCli = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN"));
+            if (useCleanupCli)
             {
-                var key = new WorkKey(WorkOperation.Landing, "drive-receive-test", batch, member);
-                var target = DownloadRelayCleanup.ReadTarget(state.Store.Find(key)!);
-                Assert.True(state.Store.TryBegin(key with { Operation = WorkOperation.Cleanup },
-                    System.Text.Json.JsonSerializer.Serialize(target)));
-            }
-            if (Environment.GetEnvironmentVariable("FFR_DRIVE_TEST_ACCESS_TOKEN") is { Length: > 0 } testToken)
-            {
-                var parent = Assert.Single(await relay.ListPublicationAsync(batch, true, default),
-                    item => item.IsDir && item.Path == "nested");
-                using var api = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
-                var trash = new DriveConditionalTrash(api, _ => Task.FromResult(testToken));
-                Assert.Equal(DriveTrashOutcome.Conflict,
-                    await trash.TrashAsync(remote.ID!, directory.ID!, "synthetic.bin", default));
-                Assert.Equal(DriveTrashOutcome.Confirmed,
-                    await trash.TrashAsync(remote.ID!, parent.ID!, "synthetic.bin", default));
+                var receiveYaml = Path.Combine(fixture.FullName, "receive.yaml");
+                await File.WriteAllTextAsync(receiveYaml, $"""
+                    rcEndpoint: {endpoint.AbsoluteUri}
+                    stateDirectory: receiving-state
+                    tasks:
+                      - taskId: drive-receive-test
+                        destinationRoot: incoming
+                        driveFolder: {scope}
+                    """);
+                using var cleanupOutput = new StringWriter();
+                Assert.Equal(0, CliApplication.Run(["download-cleanup", receiveYaml, "drive-receive-test"],
+                    cleanupOutput, TextWriter.Null));
+                using var cleanup = System.Text.Json.JsonDocument.Parse(cleanupOutput.ToString());
+                Assert.Equal(1, cleanup.RootElement.GetProperty("completed").GetInt32());
             }
             else
             {
+                using (var state = StateSession.TryOpen(receivingState.FullName)!)
+                {
+                    var key = new WorkKey(WorkOperation.Landing, "drive-receive-test", batch, member);
+                    var target = DownloadRelayCleanup.ReadTarget(state.Store.Find(key)!);
+                    Assert.True(state.Store.TryBegin(key with { Operation = WorkOperation.Cleanup },
+                        System.Text.Json.JsonSerializer.Serialize(target)));
+                }
                 await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}/{member}" });
             }
             using var recoveryOutput = new StringWriter();
@@ -370,7 +377,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                 incoming.FullName, receivingState.FullName], recoveryOutput, TextWriter.Null));
             using (var recovered = System.Text.Json.JsonDocument.Parse(recoveryOutput.ToString()))
             {
-                Assert.Equal(1, recovered.RootElement.GetProperty("reconciledCleanup").GetInt32());
+                Assert.Equal(useCleanupCli ? 0 : 1, recovered.RootElement.GetProperty("reconciledCleanup").GetInt32());
                 Assert.Equal(0, recovered.RootElement.GetProperty("awaitingCleanup").GetInt32());
                 Assert.Equal(0, recovered.RootElement.GetProperty("delivered").GetInt32());
                 Assert.Equal(1, recovered.RootElement.GetProperty("batchesReadyForCleanup").GetInt32());

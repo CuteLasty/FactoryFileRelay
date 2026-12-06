@@ -1,17 +1,19 @@
 namespace FactoryFileRelay;
 
-internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IBatchCompletionReader, IDisposable
+internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IDownloadCleanupRelay, IBatchCompletionReader, IDisposable
 {
     private readonly RcloneRc rc;
+    private readonly DriveConditionalTrash? trash;
 
     public RcloneDownloadRelay(Uri endpoint, string user, string password, string scope, string localRoot,
-        HttpMessageHandler? handler = null)
+        HttpMessageHandler? handler = null, DriveConditionalTrash? trash = null)
     {
         if (!Path.IsPathFullyQualified(localRoot))
             throw new ArgumentException("Download root must be an absolute local directory.", nameof(localRoot));
         LocalRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(localRoot));
         DownloadStaging.VerifyLocalRoot(LocalRoot);
         Scope = scope;
+        this.trash = trash;
         rc = new RcloneRc(endpoint, user, password, Scope, handler: handler);
     }
 
@@ -30,6 +32,54 @@ internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IBatchComplet
         if (upload)
             throw new ArgumentException("This RC adapter only downloads.", nameof(upload));
         return rc.DownloadToLocalAsync(source, destination, LocalRoot, token);
+    }
+
+    public async Task DeleteFileAsync(RelayCleanupTarget target, CancellationToken token)
+    {
+        if (trash is null || target.Scope != Scope || !target.CompletionMarker ||
+            !BatchCompletion.IsBatchId(target.BatchId) || BatchCompletion.IsReservedPath(target.RelativePath))
+            throw new CleanupWriteRejectedException();
+        DownloadBatchPlanner.ValidateDestinationPath(target.RelativePath);
+        var segments = target.RelativePath.Split('/');
+        string parentId;
+        try
+        {
+            var entries = await ListPublicationAsync(target.BatchId, true, token);
+            var matches = entries.Where(item => item.ID == target.ObjectId ||
+                item.Path.Equals(target.RelativePath, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (matches is not [{ IsDir: false } file] || file.ID != target.ObjectId || file.Path != target.RelativePath)
+                throw new CleanupWriteRejectedException();
+
+            parentId = target.DirectoryId;
+            var ancestors = new HashSet<string>(StringComparer.Ordinal) { parentId };
+            for (var depth = 1; depth < segments.Length; depth++)
+            {
+                var path = string.Join('/', segments, 0, depth);
+                var directories = entries.Where(item => item.Path.Equals(path, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (directories is not [{ IsDir: true, ID: { Length: > 0 } id } directory] ||
+                    directory.Path != path || !ancestors.Add(id) || entries.Count(item => item.ID == id) != 1)
+                    throw new CleanupWriteRejectedException();
+                parentId = id;
+            }
+
+            if (!DownloadRelayCleanup.IsSameBatch(await ListPublicationAsync("", false, token), target, target.BatchId))
+                throw new CleanupWriteRejectedException();
+        }
+        catch (RcException)
+        {
+            throw new CleanupWriteRejectedException();
+        }
+
+        switch (await trash.TrashAsync(target.ObjectId, parentId, segments[^1], token))
+        {
+            case DriveTrashOutcome.Confirmed:
+                return;
+            case DriveTrashOutcome.Conflict:
+            case DriveTrashOutcome.Unavailable:
+                throw new CleanupWriteRejectedException();
+            default:
+                throw new RcException("drive/trash", RcFailure.OutcomeUnknown);
+        }
     }
 
     public void Dispose() => rc.Dispose();

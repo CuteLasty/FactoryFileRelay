@@ -245,6 +245,18 @@ internal sealed class WorkStore(SqliteConnection connection)
         return command.ExecuteNonQuery() == 1;
     }
 
+    public bool TryDiscardUnsentCleanup(WorkKey key)
+    {
+        if (key.Operation != WorkOperation.Cleanup)
+            throw new ArgumentException("Expected a relay cleanup key.", nameof(key));
+        using var command = ForKey(key, """
+            DELETE FROM work
+            WHERE operation = $operation AND task_id = $task AND batch_id = $batch AND relative_path = $path
+                AND status = 'Pending'
+            """);
+        return command.ExecuteNonQuery() == 1;
+    }
+
     public WorkRecord? Find(WorkKey key) => Find(key, null);
 
     private WorkRecord? Find(WorkKey key, SqliteTransaction? transaction)

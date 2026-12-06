@@ -16,6 +16,7 @@ internal interface IDownloadCleanupRelay : IRelayFiles
 }
 
 internal enum RelayCleanupStatus { Completed, AwaitingLanding, NeedsReview }
+internal sealed class CleanupWriteRejectedException : IOException;
 
 internal sealed class DownloadRelayCleanup(WorkStore store, IRelayFiles relay)
 {
@@ -69,6 +70,12 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IRelayFiles relay)
             try
             {
                 await writer!.DeleteFileAsync(target, token);
+            }
+            catch (CleanupWriteRejectedException)
+            {
+                if (!store.TryDiscardUnsentCleanup(key))
+                    throw new InvalidOperationException("Rejected cleanup intent could not be removed.");
+                return RelayCleanupStatus.NeedsReview;
             }
             catch (RcException ex) when (ex.Failure == RcFailure.OutcomeUnknown)
             {
@@ -131,7 +138,7 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IRelayFiles relay)
         }
     }
 
-    private static bool IsSameBatch(IReadOnlyList<RcItem> entries, RelayCleanupTarget target, string name)
+    internal static bool IsSameBatch(IReadOnlyList<RcItem> entries, RelayCleanupTarget target, string name)
     {
         var relevant = entries.Where(item => item.ID == target.DirectoryId ||
             item.Path.Equals(name, StringComparison.OrdinalIgnoreCase) ||
