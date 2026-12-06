@@ -18,6 +18,8 @@ dotnet run --project src/FactoryFileRelay
 
 若要量測接近現場單檔大小的合成負載，另設 `FFR_DRIVE_TEST_LOAD=1` 並執行 `ParallelRelayMeasuresMultiFileImageSizeWorkload`。案例為兩個任務、各 3 個 5 MiB 合成檔，分別量測發布、接收及清理耗時，並核對 SHA-256 與重跑結果。
 
+`ParallelUploadWatchPublishesNewlyEligibleFilesOnTheNextRound` 使用相同設定，在同一個上傳前景程序驗證兩輪發布。第二輪測試檔在第一輪後才達到掃描門檻，案例記錄從符合資格到發布摘要的時間，並驗證接收端處理兩輪累積的批次。
+
 較窄的 `InterruptedRcWriteUsesSavedIntentAcrossRestart` 案例只需隔離 RC 設定。它取消上傳端的 RC 呼叫、重開狀態，再確認真正的 Drive 寫入已完成時能對帳，未送出的寫入結果不明時會保留待處理。
 
 `StoppingDedicatedRcloneDuringUploadLeavesUnconfirmedBatchForReadOnlyRecovery` 需要隔離 Drive 根目錄及 `FFR_DRIVE_TEST_RCLONE_EXE`（rclone 的絕對路徑）。測試自行啟動專用 loopback RC，確認傳輸已有部分進度後，只停止並重啟該測試程序，再核對原批次與清理測試資料。

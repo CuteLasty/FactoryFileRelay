@@ -33,7 +33,11 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
     public Task ParallelRelayMeasuresMultiFileImageSizeWorkload() =>
         RunAsync(filesPerTask: 3, bytesPerFile: 5 * 1024 * 1024, autoCleanup: false);
 
-    private async Task RunAsync(int filesPerTask, int bytesPerFile, bool autoCleanup)
+    [IsolatedDriveCleanupFact(load: true)]
+    public Task ParallelUploadWatchPublishesNewlyEligibleFilesOnTheNextRound() =>
+        RunAsync(filesPerTask: 2, bytesPerFile: 5 * 1024 * 1024, autoCleanup: true, staggered: true);
+
+    private async Task RunAsync(int filesPerTask, int bytesPerFile, bool autoCleanup, bool staggered = false)
     {
         var endpoint = new Uri(Required("FFR_DRIVE_TEST_RC_URL"));
         var root = Required("FFR_DRIVE_TEST_ROOT");
@@ -50,7 +54,7 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
             Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{password}")));
         using var remote = new RcloneRc(endpoint, user, password, scope);
         var fixture = Directory.CreateTempSubdirectory("ffr-e2e-");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(autoCleanup ? 2 : 5));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(autoCleanup && !staggered ? 2 : 5));
         var token = timeout.Token;
         var members = Enumerable.Range(1, filesPerTask).Select(i => $"nested/photo-{i}.bin").ToArray();
         string[] tasks = ["product-a", "product-b"];
@@ -71,14 +75,17 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 {
                     var payload = RandomNumberGenerator.GetBytes(bytesPerFile);
                     hashes.Add((task, member), SHA256.HashData(payload));
-                    await File.WriteAllBytesAsync(Path.Combine(fixture.FullName, $"out-{task}", member), payload, token);
+                    var path = SourcePath(task, member);
+                    await File.WriteAllBytesAsync(path, payload, token);
+                    if (staggered)
+                        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(member == members[0] ? -2 : 5));
                 }
             }
             await File.WriteAllTextAsync(uploadYaml, "tasks:\n" + string.Join('\n', tasks.Select(task => $"""
                   - taskId: {task}
                     sourceRoot: out-{task}
                     driveFolder: "{scope}/{task}"
-                    waitMinutes: 0
+                    waitMinutes: {(staggered ? 1 : 0)}
                 """)), token);
             await File.WriteAllTextAsync(receiveYaml, $"""
                 rcEndpoint: {endpoint.AbsoluteUri}
@@ -97,8 +104,8 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
             foreach (var task in tasks)
                 await CallAsync("operations/mkdir", $"{container}/{task}", token);
             var timing = Stopwatch.StartNew();
-            await VerifyUploadRoundAsync(expected: filesPerTask);
-            output.WriteLine($"Two-task upload round elapsed milliseconds: {timing.ElapsedMilliseconds}");
+            await VerifyUploadRoundAsync(expected: staggered ? 1 : filesPerTask, secondWave: staggered);
+            output.WriteLine($"Two-task upload elapsed milliseconds: {timing.ElapsedMilliseconds}");
             timing.Restart();
             VerifyReceiveRound(expected: filesPerTask);
             output.WriteLine($"Two-task receive{(autoCleanup ? " and cleanup" : "")} round elapsed milliseconds: {timing.ElapsedMilliseconds}");
@@ -146,7 +153,7 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
             }
         }
 
-        async Task VerifyUploadRoundAsync(int expected)
+        async Task VerifyUploadRoundAsync(int expected, bool secondWave = false)
         {
             var start = new ProcessStartInfo("dotnet")
             {
@@ -157,25 +164,55 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 CreateNoWindow = true,
             };
             foreach (var argument in new[] { typeof(Program).Assembly.Location, "upload-watch-all",
-                endpoint.AbsoluteUri, uploadYaml, uploadState, "3600", "2", "--stop-on-eof" })
+                endpoint.AbsoluteUri, uploadYaml, uploadState, secondWave ? "5" : "3600", "2", "--stop-on-eof" })
                 start.ArgumentList.Add(argument);
             using var worker = Process.Start(start)!;
             try
             {
-                foreach (var task in tasks)
+                var first = await ReadSummariesAsync(expected);
+                List<string>? second = null;
+                if (secondWave)
                 {
-                    var line = await worker.StandardOutput.ReadLineAsync(token);
-                    Assert.True(line is not null, $"Upload worker stopped before reporting: {await ExplainExitAsync(line)}");
-                    output.WriteLine(line);
-                    using var summary = JsonDocument.Parse(line);
-                    Assert.Equal(task, summary.RootElement.GetProperty("taskId").GetString());
-                    Assert.Equal(expected, summary.RootElement.GetProperty("publishedFiles").GetInt32());
-                    Assert.Equal((decimal)expected * bytesPerFile, summary.RootElement.GetProperty("publishedBytes").GetDecimal());
+                    foreach (var task in tasks)
+                        File.SetLastWriteTimeUtc(SourcePath(task, members[1]), DateTime.UtcNow.AddMinutes(-2));
+                    var next = Stopwatch.StartNew();
+                    second = await ReadSummariesAsync(expected);
+                    output.WriteLine($"Second wave eligibility to published summaries milliseconds: {next.ElapsedMilliseconds}");
+                    for (var index = 0; index < tasks.Length; index++)
+                        Assert.NotEqual(first[index], second[index]);
                 }
                 worker.StandardInput.Close();
                 await worker.WaitForExitAsync(token);
                 Assert.Equal(0, worker.ExitCode);
                 Assert.Empty(await worker.StandardError.ReadToEndAsync(token));
+                if (second is not null)
+                {
+                    using var state = StateSession.TryOpen(uploadState)!;
+                    for (var index = 0; index < tasks.Length; index++)
+                    {
+                        Assert.Equal(members[0], Assert.Single(state.Store.FindUploadBatch(tasks[index], first[index])!.Members));
+                        Assert.Equal(members[1], Assert.Single(state.Store.FindUploadBatch(tasks[index], second[index])!.Members));
+                    }
+                }
+
+                async Task<List<string>> ReadSummariesAsync(int count)
+                {
+                    var batches = new List<string>();
+                    foreach (var task in tasks)
+                    {
+                        var line = await worker.StandardOutput.ReadLineAsync(token);
+                        Assert.True(line is not null, $"Upload worker stopped before reporting: {await ExplainExitAsync(line)}");
+                        output.WriteLine(line);
+                        using var summary = JsonDocument.Parse(line);
+                        Assert.Equal(task, summary.RootElement.GetProperty("taskId").GetString());
+                        Assert.Equal(count, summary.RootElement.GetProperty("publishedFiles").GetInt32());
+                        Assert.Equal((decimal)count * bytesPerFile, summary.RootElement.GetProperty("publishedBytes").GetDecimal());
+                        if (count > 0)
+                            batches.Add(Assert.Single(summary.RootElement.GetProperty("batches").EnumerateArray())
+                                .GetProperty("batchId").GetString()!);
+                    }
+                    return batches;
+                }
 
                 async Task<string> ExplainExitAsync(string? summary)
                 {
@@ -212,10 +249,12 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 if (autoCleanup)
                 {
                     Assert.Equal(expected, summary.RootElement.GetProperty("cleanedFiles").GetInt32());
-                    Assert.Equal(expected == 0 ? 0 : 1, summary.RootElement.GetProperty("finalizedBatches").GetInt32());
+                    Assert.Equal(expected == 0 ? 0 : staggered ? 2 : 1, summary.RootElement.GetProperty("finalizedBatches").GetInt32());
                 }
             }
         }
+
+        string SourcePath(string task, string member) => Path.Combine(fixture.FullName, $"out-{task}", member);
 
         void VerifyCleanupRound(int expected)
         {
