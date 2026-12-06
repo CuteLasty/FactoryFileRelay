@@ -5,6 +5,7 @@ internal sealed class ReceiveConfiguration
     public string RcEndpoint { get; set; } = "";
     public string StateDirectory { get; set; } = "";
     public int PollSeconds { get; set; } = 60;
+    public int MaxParallel { get; set; } = 1;
     public int DiscoveryMaxAttempts { get; set; }
     public int DiscoveryRetrySeconds { get; set; } = 60;
     public ReceiveLogOptions? RollingLog { get; set; }
@@ -20,6 +21,8 @@ internal sealed class ReceiveConfiguration
             throw new InvalidDataException("At least one receive task is required.");
         if (config.PollSeconds is < 1 or > 86400)
             throw new InvalidDataException("pollSeconds must be between 1 and 86400.");
+        if (config.MaxParallel is < 1 or > 32)
+            throw new InvalidDataException("maxParallel must be between 1 and 32.");
         if (config.DiscoveryMaxAttempts is < 0 or > 1000 || config.DiscoveryRetrySeconds is < 1 or > 86400)
             throw new InvalidDataException("Invalid discovery retry limits.");
         config.RollingLog?.Validate();

@@ -68,26 +68,23 @@ internal static class UploadStageCommand
         });
     }
 
-    internal static async Task<(UploadCycleResult? Result, string? Failure)[]> RunParallelRoundAsync(
+    internal static Task<(UploadCycleResult? Result, string? Failure)[]> RunParallelRoundAsync(
         IReadOnlyList<ScanTask> tasks, int parallelism,
         Func<ScanTask, CancellationToken, Task<UploadCycleResult>> runTask, CancellationToken token)
     {
-        var results = new (UploadCycleResult?, string?)[tasks.Count];
-        await Parallel.ForEachAsync(Enumerable.Range(0, tasks.Count),
-            new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = token },
-            async (index, taskToken) =>
+        return WorkerSchedule.RunParallelAsync<ScanTask, (UploadCycleResult?, string?)>(tasks, parallelism,
+            async (task, taskToken) =>
             {
                 try
                 {
                     taskToken.ThrowIfCancellationRequested();
-                    results[index] = (await runTask(tasks[index], taskToken), null);
+                    return (await runTask(task, taskToken), null);
                 }
                 catch (Exception ex) when (IsUploadFailure(ex))
                 {
-                    results[index] = (null, ex.GetType().Name);
+                    return (null, ex.GetType().Name);
                 }
-            });
-        return results;
+            }, token);
     }
 
     public static int Watch(string[] args, TextWriter output, TextWriter error, TimeProvider clock)

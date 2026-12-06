@@ -197,6 +197,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             await File.WriteAllTextAsync(yamlPath, $"""
                 rcEndpoint: {endpoint.AbsoluteUri}
                 stateDirectory: state
+                maxParallel: 2
                 tasks:
                   - taskId: receive-a
                     destinationRoot: receive-a

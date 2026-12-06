@@ -583,7 +583,35 @@ public sealed class StateTests : IDisposable
         Assert.False(File.Exists(Path.Combine(directory.FullName, "state", "relay.sqlite")));
     }
 
-    private string WriteReceiveYaml(string id, string destination, string remote, string collision, int maxAttempts = 0)
+    [Fact]
+    public void ParallelReceiveKeepsRetryStateAndSummariesIsolated()
+    {
+        var config = ReceiveConfiguration.Load(WriteReceiveYaml(
+            "receive-b", "incoming-b", "drive:relay/b", "rename", maxAttempts: 1, maxParallel: 2));
+        using var output = new StringWriter();
+        var clock = new RetryClock();
+        Assert.Equal(4, DownloadOnceCommand.RunTasksWithState(config, output, TextWriter.Null, (store, task) =>
+        {
+            var budget = new DiscoveryRetryBudget(store, config.DiscoveryRetry!, clock, task.TaskId, task.DriveFolder);
+            Assert.Equal(DiscoveryRetryDecision.Attempt, budget.TryReserve());
+            if (task.TaskId == "receive-a")
+                return new([], [], DownloadCycleFailure.Remote, RcFailure.Unavailable);
+            budget.Reset();
+            return new([], []);
+        }));
+
+        var rows = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Collection(rows, first => Assert.Contains("\"taskId\":\"receive-a\"", first),
+            second => Assert.Contains("\"taskId\":\"receive-b\"", second));
+        using var state = StateSession.TryOpen(config.StateDirectory)!;
+        Assert.Equal(DiscoveryRetryDecision.Exhausted, new DiscoveryRetryBudget(state.Store, config.DiscoveryRetry!,
+            clock, config.Tasks[0].TaskId, config.Tasks[0].DriveFolder).TryReserve());
+        Assert.Equal(DiscoveryRetryDecision.Attempt, new DiscoveryRetryBudget(state.Store, config.DiscoveryRetry!,
+            clock, config.Tasks[1].TaskId, config.Tasks[1].DriveFolder).TryReserve());
+    }
+
+    private string WriteReceiveYaml(string id, string destination, string remote, string collision, int maxAttempts = 0,
+        int maxParallel = 1)
     {
         directory.CreateSubdirectory("state");
         directory.CreateSubdirectory("incoming-a");
@@ -592,6 +620,7 @@ public sealed class StateTests : IDisposable
         File.WriteAllText(path, $"""
             rcEndpoint: http://127.0.0.1:5572/
             stateDirectory: state
+            maxParallel: {maxParallel}
             discoveryMaxAttempts: {maxAttempts}
             tasks:
               - taskId: receive-a

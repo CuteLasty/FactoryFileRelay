@@ -59,11 +59,13 @@ internal static class DownloadOnceCommand
             var endpoint = new Uri(config.RcEndpoint, UriKind.Absolute);
             var user = Environment.GetEnvironmentVariable("FFR_RC_USER") ?? "";
             var password = Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "";
-            return WithState(config.StateDirectory, error, store =>
+            return WithState(config.StateDirectory, error, state =>
             {
                 var log = config.RollingLog is null ? null : new ReceiveRollingLog(config.StateDirectory, config.RollingLog);
                 Task<int> Round(CancellationToken roundToken) => RunTasksAsync(config, output, async (task, taskToken) =>
                 {
+                    using var connection = config.MaxParallel > 1 ? state.OpenWorkerConnection() : null;
+                    var store = connection is null ? state.Store : new WorkStore(connection);
                     using var relay = new RcloneDownloadRelay(endpoint, user, password, task.DriveFolder, task.DestinationRoot);
                     return await new DownloadCycle(store, relay, config.DiscoveryRetry, watchClock)
                         .RunAsync(task.TaskId, task.CollisionPolicy, taskToken);
@@ -91,14 +93,31 @@ internal static class DownloadOnceCommand
 
     internal static int RunTasksWithState(ReceiveConfiguration config, TextWriter output, TextWriter error,
         Func<WorkStore, ReceiveTask, DownloadCycleResult> run) =>
-        WithState(config.StateDirectory, error, store => RunTasksAsync(config, output,
-            (task, _) => Task.FromResult(run(store, task)), CancellationToken.None).GetAwaiter().GetResult());
+        WithState(config.StateDirectory, error, state => RunTasksAsync(config, output,
+            (task, _) =>
+            {
+                using var connection = config.MaxParallel > 1 ? state.OpenWorkerConnection() : null;
+                return Task.FromResult(run(connection is null ? state.Store : new WorkStore(connection), task));
+            }, CancellationToken.None).GetAwaiter().GetResult());
 
     internal static async Task<int> RunTasksAsync(ReceiveConfiguration config, TextWriter output,
         Func<ReceiveTask, CancellationToken, Task<DownloadCycleResult>> run, CancellationToken token,
         ReceiveRollingLog? log = null, TimeProvider? clock = null)
     {
         clock ??= TimeProvider.System;
+        if (config.MaxParallel > 1)
+        {
+            var results = await WorkerSchedule.RunParallelAsync(config.Tasks, config.MaxParallel, async (task, taskToken) =>
+            {
+                var started = clock.GetTimestamp();
+                var result = await run(task, taskToken);
+                return (task.TaskId, Result: result, At: clock.GetUtcNow(), Elapsed: clock.GetElapsedTime(started));
+            }, token);
+            var parallelExit = 0;
+            foreach (var item in results)
+                parallelExit = Math.Max(parallelExit, WriteSummary(item.Result, output, item.TaskId, log, item.At, item.Elapsed));
+            return parallelExit;
+        }
         var exit = 0;
         foreach (var task in config.Tasks)
         {
@@ -112,9 +131,9 @@ internal static class DownloadOnceCommand
 
     internal static int RunWithState(string stateDirectory, TextWriter output, TextWriter error,
         Func<WorkStore, DownloadCycleResult> run) =>
-        WithState(stateDirectory, error, store => WriteSummary(run(store), output));
+        WithState(stateDirectory, error, state => WriteSummary(run(state.Store), output));
 
-    private static int WithState(string stateDirectory, TextWriter error, Func<WorkStore, int> run)
+    private static int WithState(string stateDirectory, TextWriter error, Func<StateSession, int> run)
     {
         // Keep acquisition and release of the process mutex on this thread.
         using var state = StateSession.TryOpen(stateDirectory);
@@ -124,7 +143,7 @@ internal static class DownloadOnceCommand
             return 3;
         }
 
-        return run(state.Store);
+        return run(state);
     }
 
     private static int WriteSummary(DownloadCycleResult result, TextWriter output, string? taskId = null,

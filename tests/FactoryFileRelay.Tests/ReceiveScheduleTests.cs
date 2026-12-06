@@ -6,6 +6,36 @@ namespace FactoryFileRelay.Tests;
 public sealed class ReceiveScheduleTests
 {
     [Fact]
+    public async Task ParallelReceiveWaitsForActiveTasksAndReportsInConfigurationOrder()
+    {
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var output = new StringWriter();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var config = new ReceiveConfiguration
+        {
+            MaxParallel = 2,
+            Tasks = [new() { TaskId = "first" }, new() { TaskId = "second" }],
+        };
+        var round = DownloadOnceCommand.RunTasksAsync(config, output, async (task, token) =>
+        {
+            if (task.TaskId == "first")
+                await releaseFirst.Task.WaitAsync(token);
+            else
+                secondStarted.SetResult();
+            return new([], []);
+        }, cancellation.Token);
+
+        await secondStarted.Task.WaitAsync(cancellation.Token);
+        Assert.False(round.IsCompleted);
+        releaseFirst.SetResult();
+        Assert.Equal(0, await round);
+        var rows = output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Collection(rows, first => Assert.Contains("\"taskId\":\"first\"", first),
+            second => Assert.Contains("\"taskId\":\"second\"", second));
+    }
+
+    [Fact]
     public async Task WaitsAfterEachRoundAndContinuesAfterReportedRcFailure()
     {
         var clock = new ManualClock();
