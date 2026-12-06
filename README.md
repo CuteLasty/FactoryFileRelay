@@ -14,6 +14,8 @@ dotnet test
 dotnet run --project src/FactoryFileRelay
 ```
 
+隔離 Drive 的雙角色端到端案例為 `ParallelUploadAndReceiveKeepMatchingNamesIsolatedAndCleanAcrossReruns`。執行環境須提供既有的隔離 RC 設定（`FFR_DRIVE_TEST_ROOT`、`FFR_DRIVE_TEST_RC_URL`、`FFR_RC_USER`、`FFR_RC_PASSWORD`）和清理憑證來源。案例會在隔離根目錄建立專屬合成資料目錄，跑兩個同名檔的上傳、接收及清理，最後移除該案例建立的資料。
+
 ### Windows Service 入口
 
 SCM 的執行命令使用 `windows-service <service-name> <watch-command> ...`，服務名稱須與 SCM 設定一致。支援 `download-watch`、`upload-watch` 與 `upload-watch-all`，沿用前景命令的參數，設定檔及命令列指定的狀態目錄須用絕對路徑。
