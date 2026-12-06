@@ -719,19 +719,71 @@ public sealed class StateTests : IDisposable
     private static DownloadCycleResult RunCycle(WorkStore store, IDownloadStagingRelay relay) =>
         new DownloadCycle(store, relay).RunAsync("receive", DownloadCollisionPolicy.Rename, default).GetAwaiter().GetResult();
 
-    private sealed class CycleRelay(string root) : IDownloadStagingRelay
+    [Fact]
+    public void DownloadCycle_ResumesPartialMarkerBatchOnlyAfterCleanupIsReconciled()
     {
+        var relay = new CycleRelay(directory.CreateSubdirectory("partial-marker").FullName)
+            { UseMarker = true, BlockFirst = false };
+        var landed = new WorkKey(WorkOperation.Landing, "receive", "123", "second.jpg");
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+        {
+            var result = LandSecond(state.Store, relay);
+            Assert.Equal(DownloadLandingStatus.Delivered, result.Status);
+            Assert.Equal(RelayCleanupStatus.NeedsReview, Clean(state.Store, relay, landed));
+            Assert.Equal(1, relay.Deletes);
+        }
+        using var reopened = StateSession.TryOpen(directory.FullName)!;
+        Assert.Empty(RunCycle(reopened.Store, relay).Files);
+        Assert.Equal(RelayCleanupStatus.Completed, Clean(reopened.Store, relay, landed));
+        Assert.Equal(1, relay.Deletes);
+
+        relay.ReplaceMarker = true;
+        Assert.Empty(RunCycle(reopened.Store, relay).Files);
+        relay.ReplaceMarker = false;
+        relay.ReuseCleanedPath = true;
+        Assert.Empty(RunCycle(reopened.Store, relay).Files);
+        relay.ReuseCleanedPath = false;
+        Assert.Equal("first.jpg", Assert.Single(RunCycle(reopened.Store, relay).Files).RelativePath);
+        Assert.Equal("abc", File.ReadAllText(Path.Combine(relay.LocalRoot, "first.jpg")));
+        Assert.Equal("abc", File.ReadAllText(Path.Combine(relay.LocalRoot, "second.jpg")));
+        Assert.Equal(2, relay.Copies);
+    }
+
+    private static DownloadLandingResult LandSecond(WorkStore store, CycleRelay relay)
+    {
+        // StateSession's mutex must be released by the thread that acquired it.
+        return LandAsync().GetAwaiter().GetResult();
+
+        async Task<DownloadLandingResult> LandAsync()
+        {
+            var planner = new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, "receive"));
+            var batch = Assert.Single(await planner.DiscoverAsync(default));
+            var second = Assert.Single(batch.Files, file => file.RelativePath == "second.jpg");
+            return await new DownloadLanding(store, relay).LandAsync("receive", batch, second, default);
+        }
+    }
+
+    private sealed class CycleRelay(string root) : IDownloadStagingRelay, IBatchCompletionReader, IDownloadCleanupRelay
+    {
+        private const string Hash = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        private static readonly byte[] Marker = BatchCompletion.Encode("123", "batch-id",
+            [new("first.jpg", 3, Hash), new("second.jpg", 3, Hash)]);
         public string Scope => "drive:relay/a";
         public string LocalRoot => root;
         public bool FailDiscovery { get; set; }
+        public bool UseMarker { get; init; }
+        public bool BlockFirst { get; init; } = true;
+        public bool ReplaceMarker { get; set; }
+        public bool ReuseCleanedPath { get; set; }
         public int Copies { get; private set; }
         public int Lists { get; private set; }
+        public int Deletes { get; private set; }
 
         public Task CopyAsync(string source, string destination, bool upload, CancellationToken token)
         {
             Assert.False(upload);
             Copies++;
-            if (source.EndsWith("/first.jpg", StringComparison.Ordinal))
+            if (BlockFirst && source.EndsWith("/first.jpg", StringComparison.Ordinal))
                 throw new RcException("operations/copyfile", RcFailure.Unavailable);
             File.WriteAllText(Path.Combine(root, destination), "abc");
             return Task.CompletedTask;
@@ -744,12 +796,25 @@ public sealed class StateTests : IDisposable
                 throw new RcException("operations/list", RcFailure.Unavailable);
             var hashes = new Dictionary<string, string>
             {
-                ["sha256"] = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+                ["sha256"] = Hash,
             };
-            IReadOnlyList<RcItem> entries = recurse
-                ? [new("first.jpg", 3, false, "first-id", hashes), new("second.jpg", 3, false, "second-id", hashes)]
-                : [new("123_done", 0, true, "batch-id", null)];
-            return Task.FromResult(entries);
+            if (!recurse)
+                return Task.FromResult<IReadOnlyList<RcItem>>([new(UseMarker ? "123" : "123_done", 0, true, "batch-id", null)]);
+            var entries = new List<RcItem> { new("first.jpg", 3, false, "first-id", hashes) };
+            if (Deletes == 0 || ReuseCleanedPath)
+                entries.Add(new("second.jpg", 3, false, ReuseCleanedPath ? "replacement-id" : "second-id", hashes));
+            if (UseMarker)
+                entries.Add(new("done.txt", Marker.Length, false, ReplaceMarker ? "new-marker-id" : "marker-id", null));
+            return Task.FromResult<IReadOnlyList<RcItem>>(entries);
+        }
+
+        public Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token) => Task.FromResult(Marker);
+
+        public Task DeleteFileAsync(RelayCleanupTarget target, CancellationToken token)
+        {
+            Assert.Equal(new RelayCleanupTarget(Scope, "123", "batch-id", "second.jpg", "second-id", true), target);
+            Deletes++;
+            throw new RcException("delete", RcFailure.OutcomeUnknown);
         }
 
         public Task<RcCapabilities> ProbeAsync(CancellationToken token) => throw new NotSupportedException();

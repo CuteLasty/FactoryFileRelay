@@ -86,7 +86,8 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
             if (Path.Exists(destination) || !await MatchesAsync(temporary, intent.Fingerprint, token))
                 return new(DownloadLandingStatus.NeedsReview);
             if (rename is not null &&
-                !await new DownloadBatchPlanner(relay).VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token,
+                !await new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, taskId))
+                    .VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token,
                     completionMarker: batch.CompletionMarker))
                 return new(DownloadLandingStatus.NeedsReview);
             token.ThrowIfCancellationRequested();
@@ -116,7 +117,8 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
             return null;
         if (!IsOrdinaryDestination(destination))
             return new(DownloadLandingStatus.NeedsReview);
-        if (!await new DownloadBatchPlanner(relay).VerifyCandidateAsync(batch.BatchId, batch.DirectoryId,
+        if (!await new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, key.TaskId))
+            .VerifyCandidateAsync(batch.BatchId, batch.DirectoryId,
                 candidate, token, requireFingerprint: false, completionMarker: batch.CompletionMarker) || !IsOrdinaryDestination(destination))
             return new(DownloadLandingStatus.NeedsReview);
 

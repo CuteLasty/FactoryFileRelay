@@ -27,7 +27,7 @@ internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay
                 ? DownloadCycleFailure.RetryWaiting : DownloadCycleFailure.RetryExhausted);
         try
         {
-            batches = await new DownloadBatchPlanner(relay).DiscoverAsync(token);
+            batches = await new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, taskId)).DiscoverAsync(token);
         }
         catch (RcException ex)
         {

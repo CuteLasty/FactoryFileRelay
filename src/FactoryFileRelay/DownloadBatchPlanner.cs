@@ -11,7 +11,7 @@ internal sealed record DownloadBatchPlan(string BatchId, string DirectoryId, IRe
     public string Folder => CompletionMarker ? BatchId : BatchId + "_done";
 }
 
-internal sealed class DownloadBatchPlanner(IRelayFiles relay)
+internal sealed class DownloadBatchPlanner(IRelayFiles relay, ReceiveManifestJournal? journal = null)
 {
     public async Task<IReadOnlyList<DownloadBatchPlan>> DiscoverAsync(CancellationToken token)
     {
@@ -79,10 +79,13 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay)
                 return null;
             var data = await reader.ReadCompletionAsync(directory.Path, token);
             var manifest = BatchCompletion.Decode(data, directory.Path, directory.ID!);
-            if (marker.Size != data.Length || !BatchCompletion.Matches(manifest.Members, entries))
+            if (marker.Size != data.Length || entries.Count(item => item.ID == marker.ID) != 1 ||
+                !(journal?.Matches(directory.Path, directory.ID!, marker.ID!, data, manifest, entries)
+                    ?? BatchCompletion.Matches(manifest.Members, entries)))
                 return null;
             var candidates = BuildCandidates(entries.Where(item => !BatchCompletion.IsMarker(item.Path)).ToArray());
             VerifyIdentity(await relay.ListPublicationAsync("", false, token), directory, directory.Path + "_done");
+            journal?.Remember(directory.Path, directory.ID!, marker.ID!, data);
             return candidates;
         }
         catch (InvalidDataException)

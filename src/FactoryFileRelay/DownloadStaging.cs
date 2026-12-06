@@ -56,7 +56,7 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
         }
 
         var temporaryPath = Path.Combine(root, intent.TemporaryLocation);
-        var planner = new DownloadBatchPlanner(relay);
+        var planner = new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, taskId));
         if (!await planner.VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token,
                 completionMarker: batch.CompletionMarker))
             return new(DownloadStagingStatus.RemoteChanged);
