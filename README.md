@@ -137,6 +137,12 @@ dotnet run --project src/FactoryFileRelay -- download-once path/to/receive.yaml
 
 接收摘要的 `batchesReadyForCleanup` 表示本輪確認所有資料檔已有清理結果、且原 `done.txt` 仍可核對的批次數。此計數會在每輪重新驗證。
 
+下載中斷後，若已知待處理成員的批次 ID 與相對路徑，可指定單檔重試。命令須取得接收工作鎖，並重查同一物件及其完整性。原暫存缺失或驗證失敗時，才以新暫存名稱重新下載；已有落地意圖的成員交由既有接收流程對帳。重試保留舊暫存，成功交付後可用既有清理流程處理中繼檔。
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- download-retry path/to/receive.yaml product-a 20261206120000 nested/photo.jpg
+```
+
 要清理已落地或按規則 Skip 的新版批次資料檔，使用 `download-cleanup`。此命令將資料檔移入 Drive 資源回收筒，保留 `done.txt`。沿用 RC 驗證環境變數，另由執行環境提供有效的 `FFR_DRIVE_ACCESS_TOKEN`。發布後須限制其他程序移動批次與祖先目錄。摘要回報已完成、待查及略過的舊批次成員數，有待查成員時回傳 `4`。
 
 ```powershell

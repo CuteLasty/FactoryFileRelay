@@ -12,7 +12,8 @@ internal sealed record LandingSkipIntent(string Scope, string LocalRoot, string 
 internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay relay)
 {
     public async Task<DownloadLandingResult> LandAsync(string taskId, DownloadBatchPlan batch, DownloadCandidate candidate,
-        CancellationToken token, DownloadCollisionPolicy collision = DownloadCollisionPolicy.Rename)
+        CancellationToken token, DownloadCollisionPolicy collision = DownloadCollisionPolicy.Rename,
+        bool retryUnverified = false)
     {
         token.ThrowIfCancellationRequested();
         if (!Enum.IsDefined(collision) || !batch.Files.Contains(candidate) || string.IsNullOrWhiteSpace(relay.Scope) ||
@@ -23,6 +24,12 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
         var renameKey = key with { Operation = WorkOperation.LandingRename };
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(relay.LocalRoot));
         var existing = store.Find(key);
+        var rename = store.Find(renameKey);
+        var replaceKey = key with { Operation = WorkOperation.LandingReplace };
+        var replacement = store.Find(replaceKey);
+        if (retryUnverified && (existing?.Status != WorkStatus.Pending || rename is not null || replacement is not null ||
+                store.Find(key with { Operation = WorkOperation.Cleanup }) is not null))
+            return new(DownloadLandingStatus.NeedsReview);
         var skipIntent = new LandingSkipIntent(relay.Scope, root, batch.DirectoryId, candidate.ObjectId, candidate.RelativePath,
             batch.CompletionMarker);
         if (existing?.Status == WorkStatus.Skipped)
@@ -32,9 +39,6 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
             return new(DownloadLandingStatus.Skipped, candidate.RelativePath);
         }
 
-        var rename = store.Find(renameKey);
-        var replaceKey = key with { Operation = WorkOperation.LandingReplace };
-        var replacement = store.Find(replaceKey);
         if (rename is not null && replacement is not null)
             throw new InvalidDataException("Conflicting finalization intents.");
         if (collision == DownloadCollisionPolicy.Skip && existing is null && rename is null)
@@ -46,7 +50,7 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
 
         if (rename is null && replacement is null)
         {
-            var staged = await new DownloadStaging(store, relay).StageAsync(taskId, batch, candidate, token);
+            var staged = await new DownloadStaging(store, relay).StageAsync(taskId, batch, candidate, token, retryUnverified);
             if (staged.Status != DownloadStagingStatus.Verified)
                 return new(DownloadLandingStatus.StagingBlocked, StagingStatus: staged.Status);
         }

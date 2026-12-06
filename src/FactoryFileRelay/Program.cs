@@ -37,6 +37,9 @@ public static class CliApplication
         if (args[0] == "download-cleanup")
             return DownloadCleanupCommand.Run(args, output, error);
 
+        if (args[0] == "download-retry")
+            return DownloadRetryCommand.Run(args, output, error);
+
         if (args[0] == "service-check")
             return ServiceCheckCommand.Run(args, output, error);
 

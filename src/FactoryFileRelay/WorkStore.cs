@@ -52,6 +52,24 @@ internal sealed class WorkStore(SqliteConnection connection)
     // Landing intents carry the selected target information. Cleanup uses the same relay key.
     public bool TryBegin(WorkKey key, string intent) => TryBegin(key, intent, null);
 
+    public bool TryReplacePendingLandingIntent(WorkRecord previous, string intent)
+    {
+        if (previous.Key.Operation != WorkOperation.Landing || previous.Status != WorkStatus.Pending)
+            throw new ArgumentException("Expected a pending landing record.", nameof(previous));
+        using var command = ForKey(previous.Key, """
+            UPDATE work SET intent = $intent
+            WHERE operation = $operation AND task_id = $task AND batch_id = $batch AND relative_path = $path
+                AND status = 'Pending' AND intent = $previous
+                AND NOT EXISTS (
+                    SELECT 1 FROM work WHERE task_id = $task AND batch_id = $batch AND relative_path = $path
+                        AND operation IN ('LandingRename', 'LandingReplace', 'Cleanup')
+                )
+            """);
+        command.Parameters.AddWithValue("$intent", intent);
+        command.Parameters.AddWithValue("$previous", previous.Intent);
+        return command.ExecuteNonQuery() == 1;
+    }
+
     public void SaveDiscoveryRetry(WorkKey key, DiscoveryRetryState state)
     {
         if (key.Operation != WorkOperation.DiscoveryRetry)

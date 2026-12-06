@@ -327,6 +327,51 @@ public sealed class StateTests : IDisposable
     }
 
     [Theory]
+    [InlineData("valid", false, false, "Delivered", 0)]
+    [InlineData("bad-hash", false, false, "Delivered", 1)]
+    [InlineData("lost-missing", false, false, "Delivered", 1)]
+    [InlineData("bad-hash", true, false, "StagingBlocked", 0)]
+    [InlineData("bad-hash", false, true, "NeedsReview", 0)]
+    public void ExplicitDownloadRetryUsesFreshStagingOnlyWhenSafe(string initialScenario, bool remoteChanged,
+        bool finalizationStarted, string expected, int retryCopies)
+    {
+        var root = directory.CreateSubdirectory("retry-incoming");
+        var relay = new DownloadRelay(root.FullName, initialScenario);
+        var candidate = new DownloadCandidate("nested/photo.jpg", "file-id",
+            new FileFingerprint(3, "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"), IntegrityResult.Match);
+        var batch = new DownloadBatchPlan("123", "batch-id", [candidate]);
+        var key = new WorkKey(WorkOperation.Landing, "receive", batch.BatchId, candidate.RelativePath);
+        string previous;
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+        {
+            var staged = Stage(state.Store, relay, batch, candidate);
+            Assert.Contains(staged.Status,
+                new[] { DownloadStagingStatus.Verified, DownloadStagingStatus.OutcomeUnknown, DownloadStagingStatus.IntegrityFailed });
+            previous = state.Store.Find(key)!.Intent;
+            if (finalizationStarted)
+                Assert.True(state.Store.TryBegin(key with { Operation = WorkOperation.LandingRename }, candidate.RelativePath));
+        }
+
+        using var restarted = StateSession.TryOpen(directory.FullName)!;
+        var retryRelay = new DownloadRelay(root.FullName, remoteChanged ? "remote-replaced" : "valid");
+        var task = new ReceiveTask { TaskId = key.TaskId, DestinationRoot = root.FullName, DriveFolder = relay.Scope };
+        var result = RetryDownload(restarted.Store, retryRelay, task, key);
+        Assert.Equal(expected, result.Status.ToString());
+        Assert.Equal(retryCopies, retryRelay.Copies);
+        var record = restarted.Store.Find(key)!;
+        Assert.Equal(expected == "Delivered" ? WorkStatus.Completed : WorkStatus.Pending, record.Status);
+        Assert.Equal(retryCopies == 0, previous == record.Intent);
+        if (initialScenario == "bad-hash")
+        {
+            var old = System.Text.Json.JsonSerializer.Deserialize<LandingIntent>(previous)!;
+            Assert.Equal("xyz", File.ReadAllText(Path.Combine(root.FullName, old.TemporaryLocation)));
+        }
+    }
+
+    private static DownloadLandingResult RetryDownload(WorkStore store, IDownloadStagingRelay relay, ReceiveTask task, WorkKey key) =>
+        DownloadRetryCommand.RetryAsync(store, relay, task, key.BatchId, key.RelativePath, default).GetAwaiter().GetResult();
+
+    [Theory]
     [InlineData("new", "Delivered", "nested/photo.jpg")]
     [InlineData("collision", "Delivered", "nested/photo (1).jpg")]
     [InlineData("moved-before-result", "Delivered", "nested/photo.jpg")]

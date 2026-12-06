@@ -114,6 +114,57 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
             Assert.Single(remoteEntries, item => item.Path == Member && item.Size == size);
             Assert.NotNull(BatchCompletion.FindMarker(remoteEntries));
             output.WriteLine($"Local temporary artifacts preserved: {partials.Length}.");
+
+            var yaml = Path.Combine(fixture.FullName, "receive.yaml");
+            await File.WriteAllTextAsync(yaml, $"""
+                rcEndpoint: {server.Endpoint.AbsoluteUri}
+                stateDirectory: receive-state
+                tasks:
+                  - taskId: {receiveTask}
+                    destinationRoot: incoming
+                    driveFolder: "{scope}"
+                """, token);
+            var start = new ProcessStartInfo("dotnet")
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            start.Environment["FFR_RC_USER"] = server.User;
+            start.Environment["FFR_RC_PASSWORD"] = server.Password;
+            foreach (var argument in new[] { typeof(Program).Assembly.Location, "download-retry", yaml, receiveTask, batchId, Member })
+                start.ArgumentList.Add(argument);
+            using (var retry = Process.Start(start)!)
+            {
+                try
+                {
+                    var stdout = retry.StandardOutput.ReadToEndAsync(token);
+                    var stderr = retry.StandardError.ReadToEndAsync(token);
+                    await retry.WaitForExitAsync(token);
+                    var text = await stdout;
+                    Assert.True(retry.ExitCode == 0, $"Download retry exited with {retry.ExitCode}: {await stderr} {text}");
+                    using var summary = JsonDocument.Parse(text);
+                    Assert.Equal("Delivered", summary.RootElement.GetProperty("status").GetString());
+                }
+                finally
+                {
+                    if (!retry.HasExited)
+                    {
+                        retry.Kill();
+                        await retry.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                }
+            }
+
+            Assert.All(partials, path => Assert.True(File.Exists(path)));
+            await using var original = File.OpenRead(Path.Combine(source, Member));
+            await using var final = File.OpenRead(Path.Combine(incoming, Member));
+            Assert.Equal(await System.Security.Cryptography.SHA256.HashDataAsync(original, token),
+                await System.Security.Cryptography.SHA256.HashDataAsync(final, token));
+            using var completed = StateSession.TryOpen(receiveState)!;
+            var record = completed.Store.Find(landingKey)!;
+            Assert.Equal(WorkStatus.Completed, record.Status);
+            Assert.NotEqual(before.Intent, record.Intent);
+            Assert.Null(completed.Store.Find(landingKey with { Operation = WorkOperation.Cleanup }));
         }
         finally
         {

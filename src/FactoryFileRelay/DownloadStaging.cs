@@ -22,7 +22,7 @@ internal sealed record LandingIntent(string Scope, string LocalRoot, string Dire
 internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay relay)
 {
     public async Task<DownloadStagingResult> StageAsync(string taskId, DownloadBatchPlan batch, DownloadCandidate candidate,
-        CancellationToken token)
+        CancellationToken token, bool retryUnverified = false)
     {
         token.ThrowIfCancellationRequested();
         if (!Regex.IsMatch(batch.BatchId, @"\A[0-9]+\z") || string.IsNullOrWhiteSpace(batch.DirectoryId) ||
@@ -38,37 +38,59 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
         VerifyLocalRoot(root);
         var key = new WorkKey(WorkOperation.Landing, taskId, batch.BatchId, candidate.RelativePath);
         var existing = store.Find(key);
-        if (existing?.Status == WorkStatus.Skipped)
+        if (existing?.Status == WorkStatus.Skipped || (retryUnverified && existing?.Status != WorkStatus.Pending))
             return new(DownloadStagingStatus.AlreadyFinalized);
         var temporaryName = $".ffr-{Guid.NewGuid():N}.tmp";
-        var intent = new LandingIntent(relay.Scope, root, batch.DirectoryId, candidate.ObjectId, candidate.RelativePath,
+        var fresh = new LandingIntent(relay.Scope, root, batch.DirectoryId, candidate.ObjectId, candidate.RelativePath,
             temporaryName, fingerprint, SiblingPath(candidate.RelativePath, temporaryName), batch.CompletionMarker);
+        var intent = fresh;
         if (existing is not null)
         {
             var saved = JsonSerializer.Deserialize<LandingIntent>(existing.Intent)
                 ?? throw new InvalidDataException("Saved landing intent is invalid.");
             if ((saved with { TemporaryName = intent.TemporaryName, TemporaryRelativePath = intent.TemporaryRelativePath }) != intent)
+            {
+                if (retryUnverified)
+                    return new(DownloadStagingStatus.RemoteChanged);
                 throw new InvalidOperationException("Saved landing intent no longer matches this candidate.");
+            }
             ValidateTemporaryLocation(saved);
             if (existing.Status != WorkStatus.Pending)
                 return new(DownloadStagingStatus.AlreadyFinalized);
             intent = saved;
         }
 
-        var temporaryPath = Path.Combine(root, intent.TemporaryLocation);
         var planner = new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, taskId));
         if (!await planner.VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token,
                 completionMarker: batch.CompletionMarker))
             return new(DownloadStagingStatus.RemoteChanged);
         VerifyLocalRoot(root);
-        if (existing is null)
+        var copy = existing is null;
+        if (retryUnverified)
+        {
+            if (SiblingPath(intent.RequestedPath, intent.TemporaryName) != intent.TemporaryLocation)
+                return new(DownloadStagingStatus.IntegrityFailed);
+            EnsureTemporaryParent(intent, create: false);
+            var previousPath = Path.Combine(root, intent.TemporaryLocation);
+            if (!await DownloadLanding.MatchesAsync(previousPath, fingerprint, token))
+            {
+                intent = fresh;
+                copy = true;
+            }
+        }
+
+        var temporaryPath = Path.Combine(root, intent.TemporaryLocation);
+        if (copy)
         {
             EnsureTemporaryParent(intent, create: true);
             if (Path.Exists(temporaryPath))
                 throw new IOException("Reserved temporary name already exists.");
             token.ThrowIfCancellationRequested();
-            if (!store.TryBegin(key, JsonSerializer.Serialize(intent)))
-                throw new InvalidOperationException("Landing intent already exists.");
+            var serialized = JsonSerializer.Serialize(intent);
+            var saved = existing is null ? store.TryBegin(key, serialized)
+                : store.TryReplacePendingLandingIntent(existing, serialized);
+            if (!saved)
+                throw new InvalidOperationException("Landing intent changed or has a finalization record.");
             try
             {
                 await relay.CopyAsync($"{batch.Folder}/{candidate.RelativePath}", intent.TemporaryLocation, upload: false, token);
