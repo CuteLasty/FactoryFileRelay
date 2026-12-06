@@ -158,6 +158,29 @@ internal sealed class RcloneRc : IRelayFiles, IDisposable
         }, true, cancellationToken);
     }
 
+    internal async Task UploadFromLocalAsync(string source, string destination, string localDirectory,
+        CancellationToken cancellationToken)
+    {
+        ValidatePath(source);
+        ValidatePath(destination);
+        var separator = destination.IndexOf('/');
+        if (separator <= 0 || !Regex.IsMatch(destination[..separator], @"\A[0-9]+\z") ||
+            destination[(separator + 1)..] != source)
+            throw new ArgumentException("RC upload requires a numeric original batch and the unchanged member path.");
+
+        var sourcePath = Path.Combine(localDirectory, source);
+        DownloadStaging.VerifyLocalRoot(Path.GetDirectoryName(sourcePath)!);
+        if ((File.GetAttributes(sourcePath) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+            throw new IOException("RC upload source must be an ordinary file.");
+        await CallAsync("operations/copyfile", new
+        {
+            srcFs = new { type = "local", _root = localDirectory },
+            srcRemote = source,
+            dstFs = remoteRoot,
+            dstRemote = destination,
+        }, true, cancellationToken);
+    }
+
     private async Task<JsonElement> CallAsync(string operation, object payload, bool writes, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

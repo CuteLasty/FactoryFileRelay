@@ -2,18 +2,25 @@ using System.Text.Json;
 
 namespace FactoryFileRelay;
 
+internal interface IUploadTransferRelay : IRelayFiles
+{
+    string Scope { get; }
+    string SourceRoot { get; }
+}
+
 internal enum UploadTransferStatus { Verified, SourceChanged, RemoteConflict, OutcomeUnknown, IntegrityFailed }
 
 internal sealed record UploadTransferResult(UploadTransferStatus Status,
     IReadOnlyList<PublicationMember> Members, IntegrityResult? Integrity = null);
 
-internal sealed class UploadBatchTransfer(WorkStore store, IRelayFiles relay)
+internal sealed class UploadBatchTransfer(WorkStore store, IUploadTransferRelay relay)
 {
     public async Task<UploadTransferResult> VerifyAsync(ScanTask task, string batchId, CancellationToken token)
     {
         var batch = store.FindUploadBatch(task.TaskId, batchId) ?? throw new InvalidOperationException("Upload batch is missing.");
         if (batch.BatchId != batchId || !string.Equals(task.SourceRoot, batch.SourceRoot, StringComparison.Ordinal) ||
-            !string.Equals(task.DriveFolder, batch.DriveFolder, StringComparison.Ordinal))
+            !string.Equals(task.DriveFolder, batch.DriveFolder, StringComparison.Ordinal) ||
+            relay.Scope != batch.DriveFolder || relay.SourceRoot != batch.SourceRoot)
             throw new InvalidOperationException("Upload batch no longer matches the task directories.");
 
         var roots = await relay.ListPublicationAsync("", false, token);

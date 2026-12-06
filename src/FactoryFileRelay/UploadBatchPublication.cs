@@ -1,9 +1,7 @@
 namespace FactoryFileRelay;
 
-internal interface IUploadPublicationRelay : IRelayFiles
+internal interface IUploadPublicationRelay : IUploadTransferRelay
 {
-    string Scope { get; }
-
     // Implementations must rename the whole directory, without a per-file move fallback.
     Task RenameBatchAsync(string batchId, string directoryId, CancellationToken token);
 }

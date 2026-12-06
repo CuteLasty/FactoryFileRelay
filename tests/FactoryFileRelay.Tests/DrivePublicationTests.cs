@@ -260,6 +260,77 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
         }
     }
 
+    [IsolatedDriveFact]
+    public async Task BoundLocalUploadVerifiesWithoutPublishing()
+    {
+        var root = Required("FFR_DRIVE_TEST_ROOT");
+        var endpoint = new Uri(Required("FFR_DRIVE_TEST_RC_URL"));
+        var user = Required("FFR_RC_USER");
+        var password = Required("FFR_RC_PASSWORD");
+        var container = "ffr-upload-" + Guid.NewGuid().ToString("N");
+        var scope = root + (root.EndsWith(':') ? "" : "/") + container;
+        const string member = "nested/synthetic.bin";
+        var payload = Encoding.UTF8.GetBytes("FactoryFileRelay isolated source mapping");
+        var expectedHash = Convert.ToHexString(SHA256.HashData(payload));
+        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+        {
+            BaseAddress = endpoint,
+            Timeout = TimeSpan.FromSeconds(60),
+        };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
+            Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{password}")));
+
+        var fixture = Directory.CreateTempSubdirectory("ffr-upload-");
+        output.WriteLine($"Isolated upload directory: {container}");
+        try
+        {
+            var source = fixture.CreateSubdirectory("source");
+            var nested = source.CreateSubdirectory("nested");
+            var path = Path.Combine(nested.FullName, "synthetic.bin");
+            await File.WriteAllBytesAsync(path, payload);
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-1));
+            using var relay = new RcloneUploadRelay(endpoint, user, password, scope, source.FullName);
+            await Call("operations/mkdir", new { fs = root, remote = container });
+            var task = new ScanTask { TaskId = "drive-upload-test", SourceRoot = source.FullName, DriveFolder = scope, WaitMinutes = 0 };
+            var batch = VerifyUpload(fixture.FullName, task, relay, expectedHash, payload.Length);
+
+            var directory = Assert.Single(await relay.ListPublicationAsync("", false, default));
+            Assert.True(directory.IsDir);
+            Assert.Equal(batch, directory.Path);
+            var remote = Assert.Single(await relay.ListPublicationAsync(batch, true, default), item => !item.IsDir);
+            Assert.Equal(member, remote.Path);
+            Assert.Equal(IntegrityResult.Match, TransferIntegrity.Compare(new FileFingerprint(payload.Length, expectedHash), remote.Size, remote.Hashes));
+            Assert.Equal(payload, await File.ReadAllBytesAsync(path));
+
+            await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}/{member}" });
+            foreach (var folder in new[] { $"{container}/{batch}/nested", $"{container}/{batch}", container })
+                await Call("operations/rmdir", new { fs = root, remote = folder });
+            using var rootRelay = new RcloneRc(endpoint, user, password, root);
+            Assert.DoesNotContain(await rootRelay.ListPublicationAsync("", false, default), item => item.Path == container);
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+
+        async Task Call(string operation, object arguments)
+        {
+            using var response = await http.PostAsJsonAsync(operation, arguments);
+            Assert.True(response.IsSuccessStatusCode, $"RC {operation} returned HTTP {(int)response.StatusCode}.");
+        }
+    }
+
+    private static string VerifyUpload(string stateDirectory, ScanTask task, IUploadTransferRelay relay, string hash, int size)
+    {
+        using var state = StateSession.TryOpen(stateDirectory)!;
+        var batch = new UploadBatchPlanner(state.Store, TimeProvider.System).Plan(task)!;
+        var result = new UploadBatchTransfer(state.Store, relay).VerifyAsync(task, batch.BatchId, default).GetAwaiter().GetResult();
+        Assert.Equal(UploadTransferStatus.Verified, result.Status);
+        Assert.Equal(new PublicationMember("nested/synthetic.bin", size, hash), Assert.Single(result.Members));
+        Assert.Null(state.Store.Find(new(WorkOperation.Publication, task.TaskId, batch.BatchId, "")));
+        return batch.BatchId;
+    }
+
     // The named mutex must be released by the thread that acquired it.
     private static PublicationObservation Recover(string directory, string root, string batch, PublicationReconciler reconciler)
     {

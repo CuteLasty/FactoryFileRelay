@@ -18,7 +18,8 @@ internal sealed class UploadCycle(WorkStore store, IUploadPublicationRelay relay
     public async Task<UploadCycleResult> RunAsync(ScanTask task, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!TaskIdentity.IsValid(task.TaskId) || string.IsNullOrWhiteSpace(relay.Scope) || task.DriveFolder != relay.Scope)
+        if (!TaskIdentity.IsValid(task.TaskId) || string.IsNullOrWhiteSpace(relay.Scope) || task.DriveFolder != relay.Scope ||
+            task.SourceRoot != relay.SourceRoot)
             throw new ArgumentException("Invalid upload task or relay scope.");
 
         var pending = store.PendingUploadBatches(task.TaskId);

@@ -193,7 +193,22 @@ public sealed class StateTests : IDisposable
     }
 
     // Keep acquisition and release of the named mutex on the test thread.
-    private static UploadTransferResult VerifyUpload(WorkStore store, IRelayFiles relay, ScanTask task, string batchId) =>
+    [Fact]
+    public void UploadTransfer_RejectsRelayBoundToDifferentLocalRoot()
+    {
+        var source = directory.CreateSubdirectory("expected");
+        var other = directory.CreateSubdirectory("other");
+        File.WriteAllText(Path.Combine(source.FullName, "photo.jpg"), "fixture");
+        var task = new ScanTask { TaskId = "product", SourceRoot = source.FullName, DriveFolder = "drive:relay/a" };
+        var relay = new UploadRelay(other.FullName, "success");
+        using var state = StateSession.TryOpen(directory.FullName)!;
+        var batch = new UploadBatchPlanner(state.Store, new BatchClock()).Plan(task)!;
+        Assert.Throws<InvalidOperationException>(() => VerifyUpload(state.Store, relay, task, batch.BatchId));
+        Assert.Empty(relay.Copies);
+        Assert.Null(state.Store.Find(new(WorkOperation.UploadTransfer, task.TaskId, batch.BatchId, "photo.jpg")));
+    }
+
+    private static UploadTransferResult VerifyUpload(WorkStore store, IUploadTransferRelay relay, ScanTask task, string batchId) =>
         new UploadBatchTransfer(store, relay).VerifyAsync(task, batchId, default).GetAwaiter().GetResult();
 
     [Theory]
@@ -1002,6 +1017,7 @@ public sealed class StateTests : IDisposable
         private string? batch;
         public List<string> Copies { get; } = [];
         public string Scope => "drive:relay/a";
+        public string SourceRoot => root;
         public int Renames { get; private set; }
         public Action? BeforeRename { get; set; }
 
