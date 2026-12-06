@@ -35,10 +35,17 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
 
     [IsolatedDriveCleanupFact(load: true)]
     public Task ParallelUploadWatchPublishesNewlyEligibleFilesOnTheNextRound() =>
-        RunAsync(filesPerTask: 2, bytesPerFile: 5 * 1024 * 1024, autoCleanup: true, staggered: true);
+        RunAsync(filesPerTask: 2, bytesPerFile: 5 * 1024 * 1024, autoCleanup: true, firstWaveSize: 1);
 
-    private async Task RunAsync(int filesPerTask, int bytesPerFile, bool autoCleanup, bool staggered = false)
+    [IsolatedDriveCleanupFact(load: true)]
+    public Task ParallelRelayMeasuresScheduledBacklog() =>
+        RunAsync(filesPerTask: 12, bytesPerFile: 5 * 1024 * 1024, autoCleanup: false, firstWaveSize: 6,
+            waitForEligibility: true);
+
+    private async Task RunAsync(int filesPerTask, int bytesPerFile, bool autoCleanup, int firstWaveSize = 0,
+        bool waitForEligibility = false)
     {
+        var staggered = firstWaveSize > 0;
         var endpoint = new Uri(Required("FFR_DRIVE_TEST_RC_URL"));
         var root = Required("FFR_DRIVE_TEST_ROOT");
         var user = Required("FFR_RC_USER");
@@ -54,9 +61,11 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
             Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{password}")));
         using var remote = new RcloneRc(endpoint, user, password, scope);
         var fixture = Directory.CreateTempSubdirectory("ffr-e2e-");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(autoCleanup && !staggered ? 2 : 5));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(waitForEligibility ? 12 : autoCleanup && !staggered ? 2 : 5));
         var token = timeout.Token;
-        var members = Enumerable.Range(1, filesPerTask).Select(i => $"nested/photo-{i}.bin").ToArray();
+        var members = Enumerable.Range(1, filesPerTask).Select(i => $"nested/photo-{i:D3}.bin").ToArray();
+        var firstWave = members.Take(firstWaveSize).ToArray();
+        var secondWaveMembers = members.Skip(firstWaveSize).ToArray();
         string[] tasks = ["product-a", "product-b"];
         var hashes = new Dictionary<(string Task, string Member), byte[]>();
         var uploadYaml = Path.Combine(fixture.FullName, "scan.yaml");
@@ -78,7 +87,7 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                     var path = SourcePath(task, member);
                     await File.WriteAllBytesAsync(path, payload, token);
                     if (staggered)
-                        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(member == members[0] ? -2 : 5));
+                        File.SetLastWriteTimeUtc(path, firstWave.Contains(member) ? DateTime.UtcNow.AddMinutes(-2) : DateTime.UtcNow.AddHours(1));
                 }
             }
             await File.WriteAllTextAsync(uploadYaml, "tasks:\n" + string.Join('\n', tasks.Select(task => $"""
@@ -104,7 +113,9 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
             foreach (var task in tasks)
                 await CallAsync("operations/mkdir", $"{container}/{task}", token);
             var timing = Stopwatch.StartNew();
-            await VerifyUploadRoundAsync(expected: staggered ? 1 : filesPerTask, secondWave: staggered);
+            await VerifyUploadRoundAsync(expected: staggered ? firstWaveSize : filesPerTask, secondWave: staggered);
+            if (staggered)
+                output.WriteLine($"Published backlog before receive: {tasks.Length * filesPerTask} files, {(long)tasks.Length * filesPerTask * bytesPerFile} bytes");
             output.WriteLine($"Two-task upload elapsed milliseconds: {timing.ElapsedMilliseconds}");
             timing.Restart();
             VerifyReceiveRound(expected: filesPerTask);
@@ -164,7 +175,8 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 CreateNoWindow = true,
             };
             foreach (var argument in new[] { typeof(Program).Assembly.Location, "upload-watch-all",
-                endpoint.AbsoluteUri, uploadYaml, uploadState, secondWave ? "5" : "3600", "2", "--stop-on-eof" })
+                endpoint.AbsoluteUri, uploadYaml, uploadState, secondWave ? (waitForEligibility ? "65" : "5") : "3600",
+                "2", "--stop-on-eof" })
                 start.ArgumentList.Add(argument);
             using var worker = Process.Start(start)!;
             try
@@ -173,11 +185,23 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 List<string>? second = null;
                 if (secondWave)
                 {
+                    var modified = waitForEligibility ? DateTime.UtcNow : DateTime.UtcNow.AddMinutes(-2);
                     foreach (var task in tasks)
-                        File.SetLastWriteTimeUtc(SourcePath(task, members[1]), DateTime.UtcNow.AddMinutes(-2));
+                        foreach (var member in secondWaveMembers)
+                            File.SetLastWriteTimeUtc(SourcePath(task, member), modified);
                     var next = Stopwatch.StartNew();
-                    second = await ReadSummariesAsync(expected);
-                    output.WriteLine($"Second wave eligibility to published summaries milliseconds: {next.ElapsedMilliseconds}");
+                    second = await ReadSummariesAsync(secondWaveMembers.Length);
+                    if (waitForEligibility)
+                    {
+                        var eligibilityWait = TimeSpan.FromMinutes(1).TotalMilliseconds;
+                        Assert.True(next.ElapsedMilliseconds >= eligibilityWait);
+                        output.WriteLine($"Second wave modification to publication milliseconds: {next.ElapsedMilliseconds}");
+                        output.WriteLine($"Second wave eligibility to publication milliseconds: {next.ElapsedMilliseconds - eligibilityWait}");
+                    }
+                    else
+                    {
+                        output.WriteLine($"Second wave eligibility to published summaries milliseconds: {next.ElapsedMilliseconds}");
+                    }
                     for (var index = 0; index < tasks.Length; index++)
                         Assert.NotEqual(first[index], second[index]);
                 }
@@ -190,8 +214,8 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                     using var state = StateSession.TryOpen(uploadState)!;
                     for (var index = 0; index < tasks.Length; index++)
                     {
-                        Assert.Equal(members[0], Assert.Single(state.Store.FindUploadBatch(tasks[index], first[index])!.Members));
-                        Assert.Equal(members[1], Assert.Single(state.Store.FindUploadBatch(tasks[index], second[index])!.Members));
+                        Assert.Equal(firstWave, state.Store.FindUploadBatch(tasks[index], first[index])!.Members);
+                        Assert.Equal(secondWaveMembers, state.Store.FindUploadBatch(tasks[index], second[index])!.Members);
                     }
                 }
 
@@ -266,7 +290,7 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 Assert.Empty(stderr.ToString());
                 using var summary = JsonDocument.Parse(stdout.ToString());
                 Assert.Equal(expected, summary.RootElement.GetProperty("completed").GetInt32());
-                Assert.Equal(expected == 0 ? 0 : 1, summary.RootElement.GetProperty("finalizedBatches").GetInt32());
+                Assert.Equal(expected == 0 ? 0 : staggered ? 2 : 1, summary.RootElement.GetProperty("finalizedBatches").GetInt32());
             }
         }
 
