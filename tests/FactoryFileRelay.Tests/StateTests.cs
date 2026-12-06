@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Xunit;
 
 namespace FactoryFileRelay.Tests;
@@ -759,6 +760,79 @@ public sealed class StateTests : IDisposable
                 collision: {collision}
             """);
         return path;
+    }
+
+    [Fact]
+    public void DownloadStatus_ClassifiesPendingLandingsWithoutChangingState()
+    {
+        var yaml = WriteReceiveYaml("receive-b", "incoming-b", "drive:relay/b", "rename");
+        var config = ReceiveConfiguration.Load(yaml);
+        var task = config.Tasks.Single(item => item.TaskId == "receive-b");
+        var database = Path.Combine(config.StateDirectory, "relay.sqlite");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        using (var state = StateSession.TryOpen(config.StateDirectory)!)
+        {
+            var staging = Add("nested/photo.jpg");
+            var rename = Add("rename.jpg");
+            Assert.True(state.Store.TryBegin(rename with { Operation = WorkOperation.LandingRename }, "final.jpg"));
+            var replace = Add("replace.jpg");
+            Assert.True(state.Store.TryBegin(replace with { Operation = WorkOperation.LandingReplace }, "replacement"));
+            var review = Add("review.jpg");
+            Assert.True(state.Store.TrySaveResult(review, WorkStatus.NeedsReview));
+            Add("old-scope.jpg", "drive:old");
+            Assert.True(state.Store.TryBegin(staging with { RelativePath = "bad-intent.jpg" }, "{"));
+            var completed = Add("completed.jpg");
+            Assert.True(state.Store.TrySaveResult(completed, WorkStatus.Completed));
+            Assert.True(state.Store.TryBegin(staging with { TaskId = "receive-a" }, "{"));
+
+            Assert.Equal(3, CliApplication.Run(["download-status", yaml, task.TaskId], output, error));
+            Assert.Empty(output.ToString());
+
+            WorkKey Add(string member, string? scope = null)
+            {
+                const string temporary = ".ffr-0123456789abcdef0123456789abcdef.tmp";
+                var key = new WorkKey(WorkOperation.Landing, task.TaskId, "20261206120000", member);
+                var intent = new LandingIntent(scope ?? task.DriveFolder, task.DestinationRoot, "directory-id", "object-id",
+                    member, temporary, new FileFingerprint(1, new string('a', 64)), DownloadStaging.SiblingPath(member, temporary));
+                Assert.True(state.Store.TryBegin(key, JsonSerializer.Serialize(intent)));
+                return key;
+            }
+        }
+
+        var before = File.ReadAllBytes(database);
+        Assert.Equal(0, CliApplication.Run(["download-status", yaml, "RECEIVE-B"], output, error));
+        using var summary = JsonDocument.Parse(output.ToString());
+        Assert.Equal("receive-b", summary.RootElement.GetProperty("taskId").GetString());
+        var members = summary.RootElement.GetProperty("members").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "NeedsReview", "StagingPending", "ScopeChanged", "RenamePending", "ReplacementPending", "NeedsReview" },
+            members.Select(member => member.GetProperty("phase").GetString()));
+        Assert.All(members, member => Assert.False(member.TryGetProperty("relativePath", out _)));
+        Assert.Equal("20261206120000", Assert.Single(members, member => member.GetProperty("canRequestRetry").GetBoolean())
+            .GetProperty("batchId").GetString());
+
+        output.GetStringBuilder().Clear();
+        Assert.Equal(0, CliApplication.Run(["download-status", yaml, task.TaskId, "--show-paths"], output, error));
+        using var withPaths = JsonDocument.Parse(output.ToString());
+        Assert.Equal(new[] { "nested/photo.jpg", "rename.jpg", "replace.jpg", "review.jpg" },
+            withPaths.RootElement.GetProperty("members").EnumerateArray()
+                .Where(member => member.TryGetProperty("relativePath", out _))
+                .Select(member => member.GetProperty("relativePath").GetString()));
+        Assert.DoesNotContain("object-id", output.ToString());
+        Assert.DoesNotContain(".ffr-", output.ToString());
+        Assert.Equal(before, File.ReadAllBytes(database));
+    }
+
+    [Fact]
+    public void DownloadStatus_RequiresExistingState()
+    {
+        var yaml = WriteReceiveYaml("receive-b", "incoming-b", "drive:relay/b", "rename");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(2, CliApplication.Run(["download-status", yaml, "receive-b"], output, error));
+        Assert.Empty(output.ToString());
+        Assert.False(File.Exists(Path.Combine(directory.FullName, "state", "relay.sqlite")));
     }
 
     [Fact]

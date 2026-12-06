@@ -124,6 +124,15 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
                     destinationRoot: incoming
                     driveFolder: "{scope}"
                 """, token);
+            using var status = new StringWriter();
+            Assert.Equal(0, CliApplication.Run(["download-status", yaml, receiveTask, "--show-paths"], status, TextWriter.Null));
+            using (var snapshot = JsonDocument.Parse(status.ToString()))
+            {
+                var member = Assert.Single(snapshot.RootElement.GetProperty("members").EnumerateArray());
+                Assert.Equal(batchId, member.GetProperty("batchId").GetString());
+                Assert.Equal(Member, member.GetProperty("relativePath").GetString());
+                Assert.True(member.GetProperty("canRequestRetry").GetBoolean());
+            }
             var start = new ProcessStartInfo("dotnet")
             {
                 UseShellExecute = false, CreateNoWindow = true,
@@ -160,6 +169,10 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
             await using var final = File.OpenRead(Path.Combine(incoming, Member));
             Assert.Equal(await System.Security.Cryptography.SHA256.HashDataAsync(original, token),
                 await System.Security.Cryptography.SHA256.HashDataAsync(final, token));
+            status.GetStringBuilder().Clear();
+            Assert.Equal(0, CliApplication.Run(["download-status", yaml, receiveTask], status, TextWriter.Null));
+            using (var snapshot = JsonDocument.Parse(status.ToString()))
+                Assert.Empty(snapshot.RootElement.GetProperty("members").EnumerateArray());
             using var completed = StateSession.TryOpen(receiveState)!;
             var record = completed.Store.Find(landingKey)!;
             Assert.Equal(WorkStatus.Completed, record.Status);

@@ -137,7 +137,15 @@ dotnet run --project src/FactoryFileRelay -- download-once path/to/receive.yaml
 
 接收摘要的 `batchesReadyForCleanup` 表示本輪確認所有資料檔已有清理結果、且原 `done.txt` 仍可核對的批次數。此計數會在每輪重新驗證。
 
-下載中斷後，若已知待處理成員的批次 ID 與相對路徑，可指定單檔重試。命令須取得接收工作鎖，並重查同一物件及其完整性。原暫存缺失或驗證失敗時，才以新暫存名稱重新下載；已有落地意圖的成員交由既有接收流程對帳。重試保留舊暫存，成功交付後可用既有清理流程處理中繼檔。
+下載中斷後，可用 `download-status` 查詢指定接收任務的未完成落地紀錄。命令取得共用工作鎖後，以唯讀方式查詢既有 SQLite，無須 RC 憑證。預設隱藏路徑。加上 `--show-paths` 才會顯示通過範圍及意圖檢查的成員相對路徑。工作鎖被占用時回傳 `3`，設定或狀態無法讀取時回傳 `2`。
+
+```powershell
+dotnet run --project src/FactoryFileRelay -- download-status path/to/receive.yaml product-a --show-paths
+```
+
+JSON 的 `members` 列出 `batchId`、`phase` 與 `canRequestRetry`。後者為真表示保存的紀錄允許請求單檔重試，實際重試仍須重新查核遠端物件及完整性。遇到 `RenamePending` 或 `ReplacementPending`，可由接收流程對帳。遇到 `ScopeChanged`，先核對原任務範圍。遇到 `NeedsReview`，先查接收日誌與狀態紀錄。
+
+以批次 ID 與相對路徑指定單檔重試。命令須取得接收工作鎖，並重查同一物件及其完整性。原暫存缺失或驗證失敗時，才以新暫存名稱重新下載。重試保留舊暫存，成功交付後可用既有清理流程處理中繼檔。
 
 ```powershell
 dotnet run --project src/FactoryFileRelay -- download-retry path/to/receive.yaml product-a 20261206120000 nested/photo.jpg

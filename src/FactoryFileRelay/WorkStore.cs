@@ -201,6 +201,21 @@ internal sealed class WorkStore(SqliteConnection connection)
         return batches;
     }
 
+    public IReadOnlyList<WorkRecord> PendingDownloadLandings(string taskId)
+    {
+        if (!TaskIdentity.IsValid(taskId))
+            throw new ArgumentException("Invalid task ID.", nameof(taskId));
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT batch_id, relative_path, intent, status
+            FROM work
+            WHERE operation = 'Landing' AND task_id = $task AND status IN ('Pending', 'NeedsReview')
+            ORDER BY batch_id, relative_path
+            """;
+        command.Parameters.AddWithValue("$task", taskId);
+        return ReadLandings(command, taskId);
+    }
+
     public IReadOnlyList<WorkRecord> LandingsAwaitingCleanup(string taskId, bool onlyStarted = false)
     {
         if (!TaskIdentity.IsValid(taskId))
@@ -225,6 +240,11 @@ internal sealed class WorkStore(SqliteConnection connection)
             """;
         command.Parameters.AddWithValue("$task", taskId);
         command.Parameters.AddWithValue("$onlyStarted", onlyStarted ? 1 : 0);
+        return ReadLandings(command, taskId);
+    }
+
+    private static IReadOnlyList<WorkRecord> ReadLandings(SqliteCommand command, string taskId)
+    {
         using var reader = command.ExecuteReader();
         var records = new List<WorkRecord>();
         while (reader.Read())
