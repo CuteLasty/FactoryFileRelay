@@ -113,13 +113,15 @@ dotnet run --project src/FactoryFileRelay -- download-once path/to/receive.yaml
 
 接收端也可在前景持續執行。第一輪立即開始，每輪結束後等待 YAML 的 `pollSeconds`（預設 60 秒），再開始下一輪。按 Ctrl+C 停止。
 
-接收摘要的 `batchesReadyForCleanup` 表示本輪確認所有資料檔已有清理結果、且原 `done.txt` 仍可核對的批次數。此計數會在每輪重新驗證，實際移除完成檔由後續的 Drive 清理轉接器執行。
+接收摘要的 `batchesReadyForCleanup` 表示本輪確認所有資料檔已有清理結果、且原 `done.txt` 仍可核對的批次數。此計數會在每輪重新驗證。
 
 要清理已落地或按規則 Skip 的新版批次資料檔，使用 `download-cleanup`。此命令將資料檔移入 Drive 資源回收筒，保留 `done.txt`。沿用 RC 驗證環境變數，另由執行環境提供有效的 `FFR_DRIVE_ACCESS_TOKEN`。發布後須限制其他程序移動批次與祖先目錄。摘要回報已完成、待查及略過的舊批次成員數，有待查成員時回傳 `4`。
 
 ```powershell
 dotnet run --project src/FactoryFileRelay -- download-cleanup path/to/receive.yaml product-a
 ```
+
+加上 `--finalize` 可在資料清理後，將符合收尾資格的 `done.txt` 移入資源回收筒。完成檔有獨立的 SQLite 意圖，寫入結果不明時可再次以 `--finalize` 進行唯讀對帳。摘要以 `finalizedBatches` 和 `finalizationNeedsReview` 回報結果。空批次資料夾會保留。
 
 接收 YAML 的 `maxParallel` 可限制同時執行的任務數（1 至 32，預設 1），適用於 YAML 版的 `download-once` 與 `download-watch`。並行時，摘要與輪替日誌會在整輪結束後按設定順序寫入。請確認各任務的 Drive 目錄實際獨立，包括 remote 別名及捷徑。
 

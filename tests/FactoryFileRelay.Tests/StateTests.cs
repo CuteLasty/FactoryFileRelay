@@ -882,7 +882,24 @@ public sealed class StateTests : IDisposable
 
         relay.ReplaceMarker = true;
         Assert.Equal(0, RunCycle(reopened.Store, relay).BatchesReadyForCleanup);
+        Assert.Equal((0, 0), FinalizeBatch(reopened.Store, relay));
+        Assert.Equal(0, relay.MarkerDeletes);
+        relay.ReplaceMarker = false;
+        Assert.Equal((0, 1), FinalizeBatch(reopened.Store, relay));
+        Assert.Equal(1, relay.MarkerDeletes);
+        var finalization = new WorkKey(WorkOperation.CompletionCleanup, "receive", "123", "");
+        Assert.Equal(WorkStatus.Pending, reopened.Store.Find(finalization)!.Status);
+        relay.ReplaceMarker = true;
+        Assert.Equal((0, 1), FinalizeBatch(reopened.Store, relay));
+        relay.ReplaceMarker = false;
+        Assert.Equal((1, 0), FinalizeBatch(reopened.Store, relay));
+        Assert.Equal(WorkStatus.Completed, reopened.Store.Find(finalization)!.Status);
+        Assert.Equal((0, 0), FinalizeBatch(reopened.Store, relay));
+        Assert.Equal(1, relay.MarkerDeletes);
     }
+
+    private static (int Completed, int NeedsReview) FinalizeBatch(WorkStore store, CycleRelay relay) =>
+        new DownloadCompletionCleanup(store, relay).RunAsync("receive", default).GetAwaiter().GetResult();
 
     private static DownloadLandingResult LandSecond(WorkStore store, CycleRelay relay)
     {
@@ -898,7 +915,7 @@ public sealed class StateTests : IDisposable
         }
     }
 
-    private sealed class CycleRelay(string root) : IDownloadStagingRelay, IBatchCompletionReader, IDownloadCleanupRelay
+    private sealed class CycleRelay(string root) : ICompletionCleanupRelay, IDownloadCleanupRelay
     {
         private const string Hash = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
         private static readonly byte[] Marker = BatchCompletion.Encode("123", "batch-id",
@@ -914,6 +931,7 @@ public sealed class StateTests : IDisposable
         public int Copies { get; private set; }
         public int Lists { get; private set; }
         public int Deletes { get; private set; }
+        public int MarkerDeletes { get; private set; }
 
         public Task CopyAsync(string source, string destination, bool upload, CancellationToken token)
         {
@@ -941,12 +959,20 @@ public sealed class StateTests : IDisposable
                 entries.Add(new("first.jpg", 3, false, "first-id", hashes));
             if (Deletes == 0 || ReuseCleanedPath)
                 entries.Add(new("second.jpg", 3, false, ReuseCleanedPath ? "replacement-id" : "second-id", hashes));
-            if (UseMarker)
+            if (UseMarker && (MarkerDeletes == 0 || ReplaceMarker))
                 entries.Add(new("done.txt", Marker.Length, false, ReplaceMarker ? "new-marker-id" : "marker-id", null));
             return Task.FromResult<IReadOnlyList<RcItem>>(entries);
         }
 
         public Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token) => Task.FromResult(Marker);
+
+        public Task DeleteCompletionAsync(CompletionCleanupIntent intent, CancellationToken token)
+        {
+            Assert.Equal("marker-id", intent.Marker.ObjectId);
+            Assert.Equal("batch-id", intent.DirectoryId);
+            MarkerDeletes++;
+            throw new RcException("trash", RcFailure.OutcomeUnknown);
+        }
 
         public Task DeleteFileAsync(RelayCleanupTarget target, CancellationToken token)
         {

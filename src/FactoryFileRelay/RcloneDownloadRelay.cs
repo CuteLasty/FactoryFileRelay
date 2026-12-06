@@ -1,6 +1,7 @@
 namespace FactoryFileRelay;
 
-internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IDownloadCleanupRelay, IBatchCompletionReader, IDisposable
+internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IDownloadCleanupRelay, IBatchCompletionReader,
+    ICompletionCleanupRelay, IDisposable
 {
     private readonly RcloneRc rc;
     private readonly DriveConditionalTrash? trash;
@@ -70,7 +71,36 @@ internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IDownloadClea
             throw new CleanupWriteRejectedException();
         }
 
-        switch (await trash.TrashAsync(target.ObjectId, parentId, segments[^1], token))
+        await TrashAsync(target.ObjectId, parentId, segments[^1], token);
+    }
+
+    public async Task DeleteCompletionAsync(CompletionCleanupIntent intent, CancellationToken token)
+    {
+        if (trash is null || intent.Scope != Scope || intent.LocalRoot != LocalRoot ||
+            !BatchCompletion.IsBatchId(intent.BatchId) || !TransferIntegrity.IsSha256(intent.Marker.Sha256))
+            throw new CleanupWriteRejectedException();
+
+        var target = intent.Target;
+        try
+        {
+            var entries = await ListPublicationAsync(intent.BatchId, true, token);
+            if (entries.Count(item => !item.IsDir) != 1 ||
+                BatchCompletion.FindMarker(entries)?.ID != target.ObjectId ||
+                entries.Count(item => item.ID == target.ObjectId) != 1 ||
+                !DownloadRelayCleanup.IsSameBatch(await ListPublicationAsync("", false, token), target, target.BatchId))
+                throw new CleanupWriteRejectedException();
+        }
+        catch (RcException)
+        {
+            throw new CleanupWriteRejectedException();
+        }
+        await TrashAsync(target.ObjectId, target.DirectoryId, BatchCompletion.Name, token, intent.Marker.Sha256);
+    }
+
+    private async Task TrashAsync(string objectId, string parentId, string name, CancellationToken token,
+        string? expectedSha256 = null)
+    {
+        switch (await trash!.TrashAsync(objectId, parentId, name, token, expectedSha256))
         {
             case DriveTrashOutcome.Confirmed:
                 return;

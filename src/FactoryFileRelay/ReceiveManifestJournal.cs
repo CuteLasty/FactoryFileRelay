@@ -55,6 +55,11 @@ internal sealed class ReceiveManifestJournal(WorkStore store, IDownloadStagingRe
         store.Find(Key(batchId)) is { } saved &&
         JsonSerializer.Deserialize<Identity>(saved.Intent) == Identify(directoryId, markerId, data);
 
+    public bool HasIdentity(CompletionCleanupIntent intent) =>
+        store.Find(Key(intent.BatchId)) is { } saved &&
+        JsonSerializer.Deserialize<Identity>(saved.Intent) ==
+            new Identity(intent.Scope, intent.LocalRoot, intent.DirectoryId, intent.Marker.ObjectId, intent.Marker.Sha256);
+
     private Identity Identify(string directoryId, string markerId, byte[] data) =>
         new(relay.Scope, Path.TrimEndingDirectorySeparator(Path.GetFullPath(relay.LocalRoot)),
             directoryId, markerId, Convert.ToHexString(SHA256.HashData(data)));

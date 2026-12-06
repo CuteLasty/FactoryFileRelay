@@ -344,9 +344,9 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             Assert.False(File.Exists(Path.Combine(incoming.FullName, "done.txt")));
 
             var useCleanupCli = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN"));
+            var receiveYaml = Path.Combine(fixture.FullName, "receive.yaml");
             if (useCleanupCli)
             {
-                var receiveYaml = Path.Combine(fixture.FullName, "receive.yaml");
                 await File.WriteAllTextAsync(receiveYaml, $"""
                     rcEndpoint: {endpoint.AbsoluteUri}
                     stateDirectory: receiving-state
@@ -382,7 +382,23 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                 Assert.Equal(0, recovered.RootElement.GetProperty("delivered").GetInt32());
                 Assert.Equal(1, recovered.RootElement.GetProperty("batchesReadyForCleanup").GetInt32());
             }
-            await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}/done.txt" });
+            if (useCleanupCli)
+            {
+                using var finalized = new StringWriter();
+                Assert.Equal(0, CliApplication.Run(["download-cleanup", receiveYaml, "drive-receive-test", "--finalize"],
+                    finalized, TextWriter.Null));
+                using var finalization = System.Text.Json.JsonDocument.Parse(finalized.ToString());
+                Assert.Equal(1, finalization.RootElement.GetProperty("finalizedBatches").GetInt32());
+                using var repeated = new StringWriter();
+                Assert.Equal(0, CliApplication.Run(["download-cleanup", receiveYaml, "drive-receive-test", "--finalize"],
+                    repeated, TextWriter.Null));
+                using var repeat = System.Text.Json.JsonDocument.Parse(repeated.ToString());
+                Assert.Equal(0, repeat.RootElement.GetProperty("finalizedBatches").GetInt32());
+            }
+            else
+            {
+                await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}/done.txt" });
+            }
             foreach (var folder in new[] { $"{container}/{batch}/nested", $"{container}/{batch}", container })
                 await Call("operations/rmdir", new { fs = root, remote = folder });
             using var rootRelay = new RcloneRc(endpoint, user, password, root);

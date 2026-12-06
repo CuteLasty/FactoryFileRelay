@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using System.Security.Cryptography;
 
 namespace FactoryFileRelay;
 
@@ -6,7 +7,7 @@ internal sealed record DownloadCandidate(string RelativePath, string ObjectId,
     FileFingerprint? Fingerprint, IntegrityResult Integrity);
 
 internal sealed record DownloadBatchPlan(string BatchId, string DirectoryId, IReadOnlyList<DownloadCandidate> Files,
-    bool CompletionMarker = false, string? MarkerReadyForCleanup = null)
+    bool CompletionMarker = false, CompletionCleanupMarker? MarkerReadyForCleanup = null)
 {
     public string Folder => CompletionMarker ? BatchId : BatchId + "_done";
 }
@@ -89,7 +90,8 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay, ReceiveManifestJou
             // A valid manifest has at least one member. Zero candidates can only match when
             // every member has a completed cleanup receipt tied to the persisted manifest.
             return new(directory.Path, directory.ID!, candidates, CompletionMarker: true,
-                MarkerReadyForCleanup: candidates.Count == 0 && journal is not null ? marker.ID : null);
+                MarkerReadyForCleanup: candidates.Count == 0 && journal is not null
+                    ? new(marker.ID!, Convert.ToHexString(SHA256.HashData(data))) : null);
         }
         catch (InvalidDataException)
         {

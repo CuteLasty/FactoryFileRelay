@@ -10,13 +10,14 @@ internal enum DriveTrashOutcome { Confirmed, Conflict, Unavailable, Unknown }
 
 internal sealed class DriveConditionalTrash(HttpClient client, Func<CancellationToken, Task<string>> accessToken)
 {
-    public async Task<DriveTrashOutcome> TrashAsync(string objectId, string parentId, string name, CancellationToken token)
+    public async Task<DriveTrashOutcome> TrashAsync(string objectId, string parentId, string name,
+        CancellationToken token, string? expectedSha256 = null)
     {
         if (!IsDriveId(objectId) || !IsDriveId(parentId) || objectId == parentId || string.IsNullOrWhiteSpace(name))
             throw new ArgumentException("Invalid Drive cleanup identity.");
 
         var uri = new Uri($"https://www.googleapis.com/drive/v2/files/{objectId}" +
-            "?supportsAllDrives=true&fields=id,etag,title,mimeType,parents(id),labels(trashed)");
+            "?supportsAllDrives=true&fields=id,etag,title,mimeType,parents(id),labels(trashed),sha256Checksum");
         var authorization = new AuthenticationHeaderValue("Bearer", await accessToken(token));
         var writeStarted = false;
         try
@@ -31,6 +32,7 @@ internal sealed class DriveConditionalTrash(HttpClient client, Func<Cancellation
 
             var before = await observed.Content.ReadFromJsonAsync<Metadata>(cancellationToken: token);
             if (!Matches(before, objectId, parentId, name, trashed: false) ||
+                (expectedSha256 is not null && !expectedSha256.Equals(before!.Sha256Checksum, StringComparison.OrdinalIgnoreCase)) ||
                 !EntityTagHeaderValue.TryParse(before!.ETag, out var etag) || etag.IsWeak || etag.Tag == "*")
                 return DriveTrashOutcome.Conflict;
 
@@ -64,7 +66,8 @@ internal sealed class DriveConditionalTrash(HttpClient client, Func<Cancellation
         file.Id == id && file.Title == name && parent == parentId && actual == trashed &&
         !file.MimeType.StartsWith("application/vnd.google-apps.", StringComparison.Ordinal);
 
-    private sealed record Metadata(string? Id, string? ETag, string? Title, string? MimeType, Parent[]? Parents, Labels? Labels);
+    private sealed record Metadata(string? Id, string? ETag, string? Title, string? MimeType, Parent[]? Parents,
+        Labels? Labels, string? Sha256Checksum);
     private sealed record Parent(string? Id);
     private sealed record Labels(bool? Trashed);
 }

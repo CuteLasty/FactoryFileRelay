@@ -22,6 +22,17 @@ public sealed class DriveConditionalTrashTests
         Assert.Equal(requests, handler.Requests);
     }
 
+    [Fact]
+    public async Task RefusesCompletionFileWhoseContentChangedBeforeConditionalWrite()
+    {
+        using var handler = new Handler("parent", "\"version-1\"", 200);
+        using var client = new HttpClient(handler);
+        var trash = new DriveConditionalTrash(client, _ => Task.FromResult("fixture-token"));
+        Assert.Equal(DriveTrashOutcome.Conflict,
+            await trash.TrashAsync("file", "parent", "photo.jpg", default, expectedSha256: new string('A', 64)));
+        Assert.Equal(1, handler.Requests);
+    }
+
     private sealed class Handler(string parent, string etag, int writeStatus) : HttpMessageHandler
     {
         public int Requests { get; private set; }

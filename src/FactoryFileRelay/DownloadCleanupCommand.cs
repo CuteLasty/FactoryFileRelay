@@ -7,16 +7,17 @@ internal static class DownloadCleanupCommand
 {
     public static int Run(string[] args, TextWriter output, TextWriter error)
     {
-        if (args is not ["download-cleanup", var path, var taskId] || !TaskIdentity.IsValid(taskId))
+        if (args is not (["download-cleanup", _, _] or ["download-cleanup", _, _, "--finalize"]) ||
+            !TaskIdentity.IsValid(args[2]))
         {
-            error.WriteLine("Usage: FactoryFileRelay download-cleanup <receive.yaml> <task-id>");
+            error.WriteLine("Usage: FactoryFileRelay download-cleanup <receive.yaml> <task-id> [--finalize]");
             return 2;
         }
 
         try
         {
-            var config = ReceiveConfiguration.Load(path);
-            var task = config.Tasks.Find(item => item.TaskId.Equals(taskId, StringComparison.OrdinalIgnoreCase))
+            var config = ReceiveConfiguration.Load(args[1]);
+            var task = config.Tasks.Find(item => item.TaskId.Equals(args[2], StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidDataException("Receive task is not configured.");
             var token = Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN");
             if (string.IsNullOrWhiteSpace(token) || token.Any(char.IsWhiteSpace))
@@ -69,8 +70,16 @@ internal static class DownloadCleanupCommand
                     needsReview++;
                 }
             }
-            output.WriteLine(JsonSerializer.Serialize(new { taskId = task.TaskId, completed, needsReview, legacy }));
-            return needsReview == 0 ? 0 : 4;
+            var finalized = args.Length == 4
+                ? new DownloadCompletionCleanup(state.Store, relay).RunAsync(task.TaskId, CancellationToken.None)
+                    .GetAwaiter().GetResult()
+                : (Completed: 0, NeedsReview: 0);
+            output.WriteLine(JsonSerializer.Serialize(new
+            {
+                taskId = task.TaskId, completed, needsReview, legacy,
+                finalizedBatches = finalized.Completed, finalizationNeedsReview = finalized.NeedsReview,
+            }));
+            return needsReview == 0 && finalized.NeedsReview == 0 ? 0 : 4;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
             or ArgumentException or UriFormatException or SqliteException or InvalidOperationException or JsonException)

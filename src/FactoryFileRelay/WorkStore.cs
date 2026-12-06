@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace FactoryFileRelay;
 
-internal enum WorkOperation { Upload, Landing, Cleanup, Publication, UploadBatch, UploadTransfer, LandingRename, LandingReplace, DiscoveryRetry, SourceCleanup, ReceiveManifest }
+internal enum WorkOperation { Upload, Landing, Cleanup, Publication, UploadBatch, UploadTransfer, LandingRename, LandingReplace, DiscoveryRetry, SourceCleanup, ReceiveManifest, CompletionCleanup }
 internal enum WorkStatus { Pending, Completed, NeedsReview, Skipped }
 
 internal sealed record WorkKey(WorkOperation Operation, string TaskId, string BatchId, string RelativePath);
@@ -247,7 +247,7 @@ internal sealed class WorkStore(SqliteConnection connection)
 
     public bool TryDiscardUnsentCleanup(WorkKey key)
     {
-        if (key.Operation != WorkOperation.Cleanup)
+        if (key.Operation is not (WorkOperation.Cleanup or WorkOperation.CompletionCleanup))
             throw new ArgumentException("Expected a relay cleanup key.", nameof(key));
         using var command = ForKey(key, """
             DELETE FROM work
@@ -255,6 +255,23 @@ internal sealed class WorkStore(SqliteConnection connection)
                 AND status = 'Pending'
             """);
         return command.ExecuteNonQuery() == 1;
+    }
+
+    public IReadOnlyList<WorkRecord> PendingCompletionCleanups(string taskId)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT batch_id, intent FROM work
+            WHERE operation = 'CompletionCleanup' AND task_id = $task AND status = 'Pending'
+            ORDER BY batch_id
+            """;
+        command.Parameters.AddWithValue("$task", taskId);
+        using var reader = command.ExecuteReader();
+        var records = new List<WorkRecord>();
+        while (reader.Read())
+            records.Add(new(new(WorkOperation.CompletionCleanup, taskId, reader.GetString(0), ""),
+                reader.GetString(1), WorkStatus.Pending));
+        return records;
     }
 
     public WorkRecord? Find(WorkKey key) => Find(key, null);
@@ -274,7 +291,7 @@ internal sealed class WorkStore(SqliteConnection connection)
     {
         if (!Enum.IsDefined(key.Operation) || !TaskIdentity.IsValid(key.TaskId) ||
             (key.Operation == WorkOperation.Upload ? key.BatchId != "" : string.IsNullOrWhiteSpace(key.BatchId)) ||
-            (key.Operation is WorkOperation.Publication or WorkOperation.UploadBatch or WorkOperation.ReceiveManifest
+            (key.Operation is WorkOperation.Publication or WorkOperation.UploadBatch or WorkOperation.ReceiveManifest or WorkOperation.CompletionCleanup
                 ? key.RelativePath != "" : string.IsNullOrWhiteSpace(key.RelativePath)))
             throw new ArgumentException("Invalid work key.", nameof(key));
 
