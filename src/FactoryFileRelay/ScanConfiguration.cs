@@ -8,6 +8,7 @@ namespace FactoryFileRelay;
 internal sealed class ScanConfiguration
 {
     public List<ScanTask> Tasks { get; set; } = [];
+    public TransferLogOptions? RollingLog { get; set; }
 
     public static ScanConfiguration Load(string path)
     {
@@ -15,6 +16,7 @@ internal sealed class ScanConfiguration
 
         if (config?.Tasks is not { Count: > 0 })
             throw new InvalidDataException("At least one task is required.");
+        config.RollingLog?.Validate();
 
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var roots = new List<string>();
@@ -23,6 +25,8 @@ internal sealed class ScanConfiguration
         {
             if (task is null || !TaskIdentity.IsValid(task.TaskId) || !ids.Add(task.TaskId))
                 throw new InvalidDataException("taskId must be unique and contain only letters, digits, _ or -.");
+            if (config.RollingLog is not null && task.TaskId.Length > 128)
+                throw new InvalidDataException("Logged task IDs must be at most 128 characters.");
 
             if (string.IsNullOrWhiteSpace(task.SourceRoot))
                 throw task.Invalid("sourceRoot", "is required");

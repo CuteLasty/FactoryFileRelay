@@ -32,6 +32,7 @@ internal static class UploadStageCommand
                     error.WriteLine("Another FactoryFileRelay worker is running.");
                     return 3;
                 }
+                var log = CreateLog(directory, config);
 
                 async Task Round(CancellationToken roundToken)
                 {
@@ -40,15 +41,19 @@ internal static class UploadStageCommand
                         using var connection = state.OpenWorkerConnection();
                         using var relay = new RcloneUploadRelay(endpoint, user, password, task.DriveFolder, task.SourceRoot);
                         return await new UploadCycle(new WorkStore(connection), relay, clock).RunAsync(task, taskToken);
-                    }, roundToken);
+                    }, roundToken, clock);
 
                     for (var i = 0; i < results.Length; i++)
                     {
                         var taskId = config.Tasks[i].TaskId;
-                        if (results[i].Result is { } result)
-                            Report(taskId, result, output);
+                        var entry = results[i];
+                        if (entry.Result is { } result)
+                            Report(taskId, result, output, log, entry.At, entry.Elapsed);
                         else
-                            output.WriteLine(JsonSerializer.Serialize(new { taskId, failure = results[i].Failure }));
+                        {
+                            output.WriteLine(JsonSerializer.Serialize(new { taskId, failure = entry.Failure }));
+                            WriteFailure(log, taskId, entry.Failure, entry.At, entry.Elapsed);
+                        }
                     }
                     output.Flush();
                 }
@@ -68,21 +73,26 @@ internal static class UploadStageCommand
         });
     }
 
-    internal static Task<(UploadCycleResult? Result, string? Failure)[]> RunParallelRoundAsync(
+    internal sealed record RoundResult(UploadCycleResult? Result, string? Failure, DateTimeOffset At, TimeSpan Elapsed);
+
+    internal static Task<RoundResult[]> RunParallelRoundAsync(
         IReadOnlyList<ScanTask> tasks, int parallelism,
-        Func<ScanTask, CancellationToken, Task<UploadCycleResult>> runTask, CancellationToken token)
+        Func<ScanTask, CancellationToken, Task<UploadCycleResult>> runTask, CancellationToken token, TimeProvider? clock = null)
     {
-        return WorkerSchedule.RunParallelAsync<ScanTask, (UploadCycleResult?, string?)>(tasks, parallelism,
+        clock ??= TimeProvider.System;
+        return WorkerSchedule.RunParallelAsync<ScanTask, RoundResult>(tasks, parallelism,
             async (task, taskToken) =>
             {
+                var started = clock.GetTimestamp();
                 try
                 {
                     taskToken.ThrowIfCancellationRequested();
-                    return (await runTask(task, taskToken), null);
+                    var result = await runTask(task, taskToken);
+                    return new(result, null, clock.GetUtcNow(), clock.GetElapsedTime(started));
                 }
                 catch (Exception ex) when (IsUploadFailure(ex))
                 {
-                    return (null, ex.GetType().Name);
+                    return new(null, ex.GetType().Name, clock.GetUtcNow(), clock.GetElapsedTime(started));
                 }
             }, token);
     }
@@ -131,8 +141,22 @@ internal static class UploadStageCommand
             if (args[0] is "upload-once" or "upload-watch")
             {
                 var cycle = new UploadCycle(state.Store, relay, clock);
-                async Task<int> Round(CancellationToken roundToken) =>
-                    Report(task.TaskId, await cycle.RunAsync(task, roundToken), output);
+                var log = CreateLog(stateDirectory, config);
+                async Task<int> Round(CancellationToken roundToken)
+                {
+                    var started = clock.GetTimestamp();
+                    UploadCycleResult result;
+                    try
+                    {
+                        result = await cycle.RunAsync(task, roundToken);
+                    }
+                    catch (Exception ex) when (IsUploadFailure(ex))
+                    {
+                        WriteFailure(log, task.TaskId, ex.GetType().Name, clock.GetUtcNow(), clock.GetElapsedTime(started));
+                        throw;
+                    }
+                    return Report(task.TaskId, result, output, log, clock.GetUtcNow(), clock.GetElapsedTime(started));
+                }
 
                 if (interval is null)
                     return Round(token).GetAwaiter().GetResult();
@@ -192,11 +216,20 @@ internal static class UploadStageCommand
         ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or UriFormatException
             or NotSupportedException or InvalidOperationException or SqliteException or JsonException;
 
-    private static int Report(string taskId, UploadCycleResult result, TextWriter output)
+    private static TransferRollingLog? CreateLog(string directory, ScanConfiguration config) =>
+        config.RollingLog is { } options ? new(directory, options, TransferLogRole.Upload) : null;
+
+    private static void WriteFailure(TransferRollingLog? log, string taskId, string? failure,
+        DateTimeOffset at, TimeSpan elapsed) =>
+        log?.Append(new Dictionary<string, object?> { ["taskId"] = taskId, ["failure"] = failure }, at, elapsed);
+
+    internal static int Report(string taskId, UploadCycleResult result, TextWriter output,
+        TransferRollingLog? log, DateTimeOffset at, TimeSpan elapsed)
     {
         output.WriteLine(JsonSerializer.Serialize(new
         {
             taskId, planning = result.Planning.ToString(), publishedFiles = result.PublishedFiles,
+            publishedBytes = result.PublishedBytes,
             sourceCleanup = result.SourceCleanup.Select(item => new
             {
                 batchId = item.BatchId, relativePath = item.RelativePath, status = item.Status.ToString(),
@@ -209,6 +242,27 @@ internal static class UploadStageCommand
             }),
         }));
         output.Flush();
+        if (log is not null)
+        {
+            var failures = result.Batches.Where(batch => batch.Publication?.Status != BatchPublicationStatus.Published)
+                .Select(batch => batch.RemoteFailure?.ToString() ?? batch.Failure?.ToString() ??
+                    batch.Publication?.Transfer?.Integrity?.ToString() ?? batch.Publication?.Transfer?.Status.ToString() ??
+                    batch.Publication?.Status.ToString() ?? "Unknown")
+                .Concat(result.SourceCleanup.Where(item => item.Status != SourceDeletionStatus.Completed)
+                    .Select(item => item.Status.ToString()))
+                .GroupBy(reason => reason)
+                .ToDictionary(group => group.Key, group => group.Count());
+            log.Append(new Dictionary<string, object?>
+            {
+                ["taskId"] = taskId,
+                ["planning"] = result.Planning.ToString(),
+                ["planningFailure"] = result.PlanningFailure?.ToString(),
+                ["publishedFiles"] = result.PublishedFiles,
+                ["publishedBytes"] = result.PublishedBytes,
+                ["cleanedSources"] = result.SourceCleanup.Count(item => item.Status == SourceDeletionStatus.Completed),
+                ["failures"] = failures,
+            }, at, elapsed);
+        }
         return result.Planning is UploadPlanningStatus.Failed or UploadPlanningStatus.Deferred ||
             result.Batches.Any(batch => batch.Publication?.Status != BatchPublicationStatus.Published) ||
             result.SourceCleanup.Any(item => item.Status != SourceDeletionStatus.Completed) ? 4 : 0;

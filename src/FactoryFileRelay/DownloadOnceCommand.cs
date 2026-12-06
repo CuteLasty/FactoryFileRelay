@@ -61,7 +61,7 @@ internal static class DownloadOnceCommand
             var password = Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "";
             return WithState(config.StateDirectory, error, state =>
             {
-                var log = config.RollingLog is null ? null : new ReceiveRollingLog(config.StateDirectory, config.RollingLog);
+                var log = config.RollingLog is null ? null : new TransferRollingLog(config.StateDirectory, config.RollingLog);
                 Task<int> Round(CancellationToken roundToken) => RunTasksAsync(config, output, async (task, taskToken) =>
                 {
                     using var connection = config.MaxParallel > 1 ? state.OpenWorkerConnection() : null;
@@ -102,7 +102,7 @@ internal static class DownloadOnceCommand
 
     internal static async Task<int> RunTasksAsync(ReceiveConfiguration config, TextWriter output,
         Func<ReceiveTask, CancellationToken, Task<DownloadCycleResult>> run, CancellationToken token,
-        ReceiveRollingLog? log = null, TimeProvider? clock = null)
+        TransferRollingLog? log = null, TimeProvider? clock = null)
     {
         clock ??= TimeProvider.System;
         if (config.MaxParallel > 1)
@@ -147,7 +147,7 @@ internal static class DownloadOnceCommand
     }
 
     private static int WriteSummary(DownloadCycleResult result, TextWriter output, string? taskId = null,
-        ReceiveRollingLog? log = null, DateTimeOffset at = default, TimeSpan elapsed = default)
+        TransferRollingLog? log = null, DateTimeOffset at = default, TimeSpan elapsed = default)
     {
         var previouslyFinalized = result.Files.Count(file => file.PreviouslyFinalized);
         var delivered = result.Files.Count(file => !file.PreviouslyFinalized && file.Landing?.Status == DownloadLandingStatus.Delivered);

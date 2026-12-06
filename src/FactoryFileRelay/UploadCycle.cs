@@ -12,6 +12,7 @@ internal sealed record UploadCycleResult(IReadOnlyList<UploadCycleBatch> Batches
     public IReadOnlyList<SourceDeletion> SourceCleanup { get; init; } = [];
     public int PublishedFiles => Batches.Where(batch => batch.Publication?.Status == BatchPublicationStatus.Published)
         .Sum(batch => batch.Members);
+    public decimal PublishedBytes => Batches.Sum(batch => batch.Publication?.PublishedBytes ?? 0);
 }
 
 internal sealed class UploadCycle(WorkStore store, IUploadTransferRelay relay, TimeProvider clock)

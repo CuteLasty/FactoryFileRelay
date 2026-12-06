@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace FactoryFileRelay;
 
-internal sealed class ReceiveLogOptions
+internal sealed class TransferLogOptions
 {
     internal const int MaxRetainedFiles = 20;
     public long MaxBytes { get; set; } = 1_048_576;
@@ -13,20 +13,24 @@ internal sealed class ReceiveLogOptions
     public void Validate()
     {
         if (MaxBytes is < 1024 or > 104_857_600 || RetainedFiles is < 1 or > MaxRetainedFiles)
-            throw new InvalidDataException("Invalid receive log size or retention.");
+            throw new InvalidDataException("Invalid transfer log size or retention.");
     }
 }
 
-internal sealed class ReceiveRollingLog
+internal enum TransferLogRole { Receive, Upload }
+
+internal sealed class TransferRollingLog
 {
     private readonly string directory;
-    private readonly ReceiveLogOptions options;
+    private readonly TransferLogOptions options;
+    private readonly string fileName;
 
-    public ReceiveRollingLog(string directory, ReceiveLogOptions options)
+    public TransferRollingLog(string directory, TransferLogOptions options, TransferLogRole role = TransferLogRole.Receive)
     {
         options.Validate();
         this.directory = Path.GetFullPath(directory);
         this.options = options;
+        fileName = role == TransferLogRole.Upload ? "upload.log.jsonl" : "receive.log.jsonl";
     }
 
     public void Append(IReadOnlyDictionary<string, object?> summary, DateTimeOffset at, TimeSpan elapsed)
@@ -38,10 +42,10 @@ internal sealed class ReceiveRollingLog
         };
         var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(record) + "\n");
         if (bytes.Length > options.MaxBytes)
-            throw new InvalidDataException("Receive log record is larger than the configured file limit.");
+            throw new InvalidDataException("Transfer log record is larger than the configured file limit.");
 
         DownloadStaging.VerifyLocalRoot(directory);
-        var files = Enumerable.Range(0, ReceiveLogOptions.MaxRetainedFiles).Select(index =>
+        var files = Enumerable.Range(0, TransferLogOptions.MaxRetainedFiles).Select(index =>
         {
             var path = LogPath(index);
             return (Path: path, Length: OrdinaryFileLength(path));
@@ -74,8 +78,8 @@ internal sealed class ReceiveRollingLog
         stream.Write(bytes);
     }
 
-    private string LogPath(int index) => Path.Combine(directory, index == 0 ? "receive.log.jsonl" :
-        "receive.log.jsonl." + index.ToString(CultureInfo.InvariantCulture));
+    private string LogPath(int index) => Path.Combine(directory, index == 0 ? fileName :
+        fileName + "." + index.ToString(CultureInfo.InvariantCulture));
 
     private static bool EndsWithLineFeed(string path)
     {
@@ -89,7 +93,7 @@ internal sealed class ReceiveRollingLog
         try
         {
             if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-                throw new IOException("Receive log path is not an ordinary file.");
+                throw new IOException("Transfer log path is not an ordinary file.");
             return new FileInfo(path).Length;
         }
         catch (FileNotFoundException)

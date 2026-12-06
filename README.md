@@ -50,6 +50,8 @@ dotnet run --project src/FactoryFileRelay -- upload-watch http://127.0.0.1:5572/
 dotnet run --project src/FactoryFileRelay -- upload-watch-all http://127.0.0.1:5572/ path/to/scan.yaml path/to/state 60 2
 ```
 
+在上傳 YAML 頂層加入 `rollingLog`（例如 `maxBytes: 1048576`、`retainedFiles: 5`），即可讓 `upload-once`、`upload-watch` 及 `upload-watch-all` 在狀態目錄寫入 `upload.log.jsonl`。輪替檔數包含目前檔案。日誌記錄每輪已確認的發布檔數與位元組、耗時、清理數與失敗類別，省略檔名及遠端路徑。省略此設定時維持既有 CLI 摘要輸出。
+
 將 [範例設定](examples/scan.yaml) 複製至你的設定目錄，調整各任務的來源與 Drive 目錄，再從儲存庫根目錄執行：
 
 ```powershell

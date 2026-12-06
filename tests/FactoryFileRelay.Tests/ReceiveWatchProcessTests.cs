@@ -24,6 +24,9 @@ public sealed class ReceiveWatchProcessTests
             root.CreateSubdirectory("source");
             var configuration = Path.Combine(root.FullName, "scan.yaml");
             await File.WriteAllTextAsync(configuration, """
+                rollingLog:
+                  maxBytes: 1024
+                  retainedFiles: 2
                 tasks:
                   - taskId: upload
                     sourceRoot: source
@@ -50,6 +53,8 @@ public sealed class ReceiveWatchProcessTests
                 await worker.WaitForExitAsync(token);
                 Assert.Equal(0, worker.ExitCode);
                 Assert.Empty(await worker.StandardError.ReadToEndAsync(token));
+                var uploadLog = Path.Combine(state.FullName, "upload.log.jsonl");
+                Assert.True(File.ReadLines(uploadLog).Count() >= 2);
             }
             finally
             {

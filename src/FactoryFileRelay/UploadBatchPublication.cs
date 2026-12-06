@@ -8,7 +8,8 @@ internal interface IUploadPublicationRelay : IUploadTransferRelay
 
 internal enum BatchPublicationStatus { Published, BlockedByTransfer, NeedsReview }
 
-internal sealed record BatchPublicationResult(BatchPublicationStatus Status, UploadTransferResult? Transfer = null);
+internal sealed record BatchPublicationResult(BatchPublicationStatus Status, UploadTransferResult? Transfer = null,
+    decimal PublishedBytes = 0);
 
 internal sealed class UploadBatchPublication(WorkStore store, IUploadTransferRelay relay)
 {
@@ -61,6 +62,6 @@ internal sealed class UploadBatchPublication(WorkStore store, IUploadTransferRel
         if (store.Find(batchKey)?.Status != WorkStatus.Completed &&
             !store.TrySaveResult(batchKey, WorkStatus.Completed))
             throw new InvalidOperationException("Upload batch status changed during publication.");
-        return new BatchPublicationResult(BatchPublicationStatus.Published);
+        return new BatchPublicationResult(BatchPublicationStatus.Published, PublishedBytes: journal.PublishedBytes(task.TaskId, batchId));
     }
 }

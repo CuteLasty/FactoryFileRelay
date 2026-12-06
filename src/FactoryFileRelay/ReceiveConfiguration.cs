@@ -8,7 +8,7 @@ internal sealed class ReceiveConfiguration
     public int MaxParallel { get; set; } = 1;
     public int DiscoveryMaxAttempts { get; set; }
     public int DiscoveryRetrySeconds { get; set; } = 60;
-    public ReceiveLogOptions? RollingLog { get; set; }
+    public TransferLogOptions? RollingLog { get; set; }
     public List<ReceiveTask> Tasks { get; set; } = [];
 
     internal DiscoveryRetryPolicy? DiscoveryRetry => DiscoveryMaxAttempts == 0 ? null :

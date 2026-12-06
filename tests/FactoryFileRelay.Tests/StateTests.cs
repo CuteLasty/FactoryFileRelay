@@ -1019,7 +1019,7 @@ public sealed class StateTests : IDisposable
         }
         Assert.Equal(3, results.Count(item => item.Result?.Planning == UploadPlanningStatus.NoCandidates));
 
-        (UploadCycleResult? Result, string? Failure)[] Run() => UploadStageCommand.RunParallelRoundAsync(
+        UploadStageCommand.RoundResult[] Run() => UploadStageCommand.RunParallelRoundAsync(
             tasks, 2, async (task, token) =>
             {
                 var running = Interlocked.Increment(ref active);
@@ -1241,7 +1241,11 @@ public sealed class StateTests : IDisposable
         }
 
         using (var restarted = StateSession.TryOpen(directory.FullName)!)
-            Assert.Equal(1, RunUploadCycle(restarted.Store, relay, clock, task).PublishedFiles);
+        {
+            var recovered = RunUploadCycle(restarted.Store, relay, clock, task);
+            Assert.Equal(1, recovered.PublishedFiles);
+            Assert.Equal(9m, recovered.PublishedBytes);
+        }
         Assert.Equal(1, relay.Writes);
         Assert.Equal(0, relay.Renames);
         Assert.Single(relay.Copies);
