@@ -11,6 +11,7 @@ internal sealed record DownloadCycleResult(IReadOnlyList<DownloadCycleFile> File
     RcFailure? DiscoveryRemoteFailure = null)
 {
     public int ReconciledCleanup { get; init; }
+    public int BatchesReadyForCleanup { get; init; }
 }
 
 internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay,
@@ -83,7 +84,11 @@ internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay
             }
         }
 
-        return new(files, PendingCleanup(taskId)) { ReconciledCleanup = reconciled };
+        return new(files, PendingCleanup(taskId))
+        {
+            ReconciledCleanup = reconciled,
+            BatchesReadyForCleanup = batches.Count(batch => batch.MarkerReadyForCleanup is not null),
+        };
     }
 
     private RelayCleanupTarget[] PendingCleanup(string taskId) => store.LandingsAwaitingCleanup(taskId)

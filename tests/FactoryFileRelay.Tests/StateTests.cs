@@ -843,6 +843,7 @@ public sealed class StateTests : IDisposable
         Assert.Equal(1, recovered.ReconciledCleanup);
         Assert.Equal("first.jpg", Assert.Single(recovered.Files).RelativePath);
         Assert.Equal("first.jpg", Assert.Single(recovered.AwaitingCleanup).RelativePath);
+        Assert.Equal(0, recovered.BatchesReadyForCleanup);
         Assert.Equal(WorkStatus.Completed, reopened.Store.Find(landed with { Operation = WorkOperation.Cleanup })!.Status);
         Assert.Equal(1, relay.Deletes);
         Assert.Equal("abc", File.ReadAllText(Path.Combine(relay.LocalRoot, "first.jpg")));
@@ -850,6 +851,21 @@ public sealed class StateTests : IDisposable
         Assert.Equal(2, relay.Copies);
         relay.ReuseCleanedPath = true;
         Assert.Empty(RunCycle(reopened.Store, relay).Files);
+        relay.ReuseCleanedPath = false;
+        relay.HideFirst = true;
+        Assert.Equal(0, RunCycle(reopened.Store, relay).BatchesReadyForCleanup);
+
+        var first = landed with { RelativePath = "first.jpg" };
+        var target = DownloadRelayCleanup.ReadTarget(reopened.Store.Find(first)!);
+        Assert.True(reopened.Store.TryBegin(first with { Operation = WorkOperation.Cleanup },
+            System.Text.Json.JsonSerializer.Serialize(target)));
+        var finished = RunCycle(reopened.Store, relay);
+        Assert.Equal(1, finished.ReconciledCleanup);
+        Assert.Equal(1, finished.BatchesReadyForCleanup);
+        Assert.Empty(finished.AwaitingCleanup);
+
+        relay.ReplaceMarker = true;
+        Assert.Equal(0, RunCycle(reopened.Store, relay).BatchesReadyForCleanup);
     }
 
     private static DownloadLandingResult LandSecond(WorkStore store, CycleRelay relay)
@@ -878,6 +894,7 @@ public sealed class StateTests : IDisposable
         public bool BlockFirst { get; init; } = true;
         public bool ReplaceMarker { get; set; }
         public bool ReuseCleanedPath { get; set; }
+        public bool HideFirst { get; set; }
         public int Copies { get; private set; }
         public int Lists { get; private set; }
         public int Deletes { get; private set; }
@@ -903,7 +920,9 @@ public sealed class StateTests : IDisposable
             };
             if (!recurse)
                 return Task.FromResult<IReadOnlyList<RcItem>>([new(UseMarker ? "123" : "123_done", 0, true, "batch-id", null)]);
-            var entries = new List<RcItem> { new("first.jpg", 3, false, "first-id", hashes) };
+            var entries = new List<RcItem>();
+            if (!HideFirst)
+                entries.Add(new("first.jpg", 3, false, "first-id", hashes));
             if (Deletes == 0 || ReuseCleanedPath)
                 entries.Add(new("second.jpg", 3, false, ReuseCleanedPath ? "replacement-id" : "second-id", hashes));
             if (UseMarker)

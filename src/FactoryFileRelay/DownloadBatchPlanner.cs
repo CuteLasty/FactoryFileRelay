@@ -6,7 +6,7 @@ internal sealed record DownloadCandidate(string RelativePath, string ObjectId,
     FileFingerprint? Fingerprint, IntegrityResult Integrity);
 
 internal sealed record DownloadBatchPlan(string BatchId, string DirectoryId, IReadOnlyList<DownloadCandidate> Files,
-    bool CompletionMarker = false)
+    bool CompletionMarker = false, string? MarkerReadyForCleanup = null)
 {
     public string Folder => CompletionMarker ? BatchId : BatchId + "_done";
 }
@@ -33,9 +33,9 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay, ReceiveManifestJou
             foreach (var directory in roots.Where(item => item.IsDir && BatchCompletion.IsBatchId(item.Path)))
             {
                 token.ThrowIfCancellationRequested();
-                var files = await ReadMarkerBatchAsync(reader, roots, directory, token);
-                if (files is not null)
-                    plans.Add(new DownloadBatchPlan(directory.Path, directory.ID!, files, CompletionMarker: true));
+                var plan = await ReadMarkerBatchAsync(reader, roots, directory, token);
+                if (plan is not null)
+                    plans.Add(plan);
             }
         }
         return plans;
@@ -50,8 +50,8 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay, ReceiveManifestJou
                 return false;
             var roots = await relay.ListPublicationAsync("", false, token);
             var expected = new RcItem(batchId, 0, true, directoryId, null);
-            var files = await ReadMarkerBatchAsync(reader, roots, expected, token);
-            var actual = files?.FirstOrDefault(file => file.RelativePath == candidate.RelativePath);
+            var plan = await ReadMarkerBatchAsync(reader, roots, expected, token);
+            var actual = plan?.Files.FirstOrDefault(file => file.RelativePath == candidate.RelativePath);
             return actual is not null && actual.ObjectId == candidate.ObjectId &&
                 (!requireFingerprint || actual.Fingerprint == candidate.Fingerprint);
         }
@@ -67,7 +67,7 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay, ReceiveManifestJou
             (!requireFingerprint || current.Fingerprint == candidate.Fingerprint);
     }
 
-    private async Task<IReadOnlyList<DownloadCandidate>?> ReadMarkerBatchAsync(IBatchCompletionReader reader,
+    private async Task<DownloadBatchPlan?> ReadMarkerBatchAsync(IBatchCompletionReader reader,
         IReadOnlyList<RcItem> roots, RcItem directory, CancellationToken token)
     {
         try
@@ -86,7 +86,10 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay, ReceiveManifestJou
             var candidates = BuildCandidates(entries.Where(item => !BatchCompletion.IsMarker(item.Path)).ToArray());
             VerifyIdentity(await relay.ListPublicationAsync("", false, token), directory, directory.Path + "_done");
             journal?.Remember(directory.Path, directory.ID!, marker.ID!, data);
-            return candidates;
+            // A valid manifest has at least one member. Zero candidates can only match when
+            // every member has a completed cleanup receipt tied to the persisted manifest.
+            return new(directory.Path, directory.ID!, candidates, CompletionMarker: true,
+                MarkerReadyForCleanup: candidates.Count == 0 && journal is not null ? marker.ID : null);
         }
         catch (InvalidDataException)
         {

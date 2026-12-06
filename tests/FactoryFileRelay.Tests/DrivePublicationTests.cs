@@ -359,6 +359,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                 Assert.Equal(1, recovered.RootElement.GetProperty("reconciledCleanup").GetInt32());
                 Assert.Equal(0, recovered.RootElement.GetProperty("awaitingCleanup").GetInt32());
                 Assert.Equal(0, recovered.RootElement.GetProperty("delivered").GetInt32());
+                Assert.Equal(1, recovered.RootElement.GetProperty("batchesReadyForCleanup").GetInt32());
             }
             await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}/done.txt" });
             foreach (var folder in new[] { $"{container}/{batch}/nested", $"{container}/{batch}", container })

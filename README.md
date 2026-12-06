@@ -113,6 +113,8 @@ dotnet run --project src/FactoryFileRelay -- download-once path/to/receive.yaml
 
 接收端也可在前景持續執行。第一輪立即開始，每輪結束後等待 YAML 的 `pollSeconds`（預設 60 秒），再開始下一輪。按 Ctrl+C 停止。
 
+接收摘要的 `batchesReadyForCleanup` 表示本輪確認所有資料檔已有清理結果、且原 `done.txt` 仍可核對的批次數。此計數會在每輪重新驗證，實際移除完成檔由後續的 Drive 清理轉接器執行。
+
 接收 YAML 的 `maxParallel` 可限制同時執行的任務數（1 至 32，預設 1），適用於 YAML 版的 `download-once` 與 `download-watch`。並行時，摘要與輪替日誌會在整輪結束後按設定順序寫入。請確認各任務的 Drive 目錄實際獨立，包括 remote 別名及捷徑。
 
 ```powershell
