@@ -738,24 +738,23 @@ public sealed class StateTests : IDisposable
             Assert.Equal(1, relay.Deletes);
         }
         using var reopened = StateSession.TryOpen(directory.FullName)!;
-        Assert.Empty(RunCycle(reopened.Store, relay).Files);
         relay.ReplaceMarker = true;
-        Assert.Equal(RelayCleanupStatus.NeedsReview, Clean(reopened.Store, relay, landed));
+        var blocked = RunCycle(reopened.Store, relay);
+        Assert.Empty(blocked.Files);
+        Assert.Equal(0, blocked.ReconciledCleanup);
         Assert.Equal(WorkStatus.Pending, reopened.Store.Find(landed with { Operation = WorkOperation.Cleanup })!.Status);
         relay.ReplaceMarker = false;
-        Assert.Equal(RelayCleanupStatus.Completed, Clean(reopened.Store, relay, landed));
+        var recovered = RunCycle(reopened.Store, relay);
+        Assert.Equal(1, recovered.ReconciledCleanup);
+        Assert.Equal("first.jpg", Assert.Single(recovered.Files).RelativePath);
+        Assert.Equal("first.jpg", Assert.Single(recovered.AwaitingCleanup).RelativePath);
+        Assert.Equal(WorkStatus.Completed, reopened.Store.Find(landed with { Operation = WorkOperation.Cleanup })!.Status);
         Assert.Equal(1, relay.Deletes);
-
-        relay.ReplaceMarker = true;
-        Assert.Empty(RunCycle(reopened.Store, relay).Files);
-        relay.ReplaceMarker = false;
-        relay.ReuseCleanedPath = true;
-        Assert.Empty(RunCycle(reopened.Store, relay).Files);
-        relay.ReuseCleanedPath = false;
-        Assert.Equal("first.jpg", Assert.Single(RunCycle(reopened.Store, relay).Files).RelativePath);
         Assert.Equal("abc", File.ReadAllText(Path.Combine(relay.LocalRoot, "first.jpg")));
         Assert.Equal("abc", File.ReadAllText(Path.Combine(relay.LocalRoot, "second.jpg")));
         Assert.Equal(2, relay.Copies);
+        relay.ReuseCleanedPath = true;
+        Assert.Empty(RunCycle(reopened.Store, relay).Files);
     }
 
     private static DownloadLandingResult LandSecond(WorkStore store, CycleRelay relay)

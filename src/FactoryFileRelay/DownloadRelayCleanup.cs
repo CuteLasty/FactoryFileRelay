@@ -17,9 +17,17 @@ internal interface IDownloadCleanupRelay : IRelayFiles
 
 internal enum RelayCleanupStatus { Completed, AwaitingLanding, NeedsReview }
 
-internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRelay relay)
+internal sealed class DownloadRelayCleanup(WorkStore store, IRelayFiles relay)
 {
-    public async Task<RelayCleanupStatus> CleanAsync(string taskId, string batchId, string relativePath, CancellationToken token)
+    public Task<RelayCleanupStatus> CleanAsync(string taskId, string batchId, string relativePath, CancellationToken token) =>
+        ResolveAsync(taskId, batchId, relativePath, relay as IDownloadCleanupRelay
+            ?? throw new InvalidOperationException("The relay cannot delete files."), token);
+
+    public Task<RelayCleanupStatus> ReconcileAsync(string taskId, string batchId, string relativePath, CancellationToken token) =>
+        ResolveAsync(taskId, batchId, relativePath, writer: null, token);
+
+    private async Task<RelayCleanupStatus> ResolveAsync(string taskId, string batchId, string relativePath,
+        IDownloadCleanupRelay? writer, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!Regex.IsMatch(batchId, @"\A[0-9]+\z"))
@@ -31,7 +39,8 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRela
             return RelayCleanupStatus.AwaitingLanding;
 
         var target = ReadTarget(landing);
-        if (string.IsNullOrWhiteSpace(target.Scope) || target.Scope != relay.Scope ||
+        var scope = writer?.Scope ?? (relay as IDownloadStagingRelay)?.Scope;
+        if (string.IsNullOrWhiteSpace(target.Scope) || target.Scope != scope ||
             string.IsNullOrWhiteSpace(target.DirectoryId) || string.IsNullOrWhiteSpace(target.ObjectId) ||
             target.RelativePath != relativePath)
             throw new InvalidOperationException("Cleanup scope or identity differs from the landing record.");
@@ -46,6 +55,8 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRela
             return RelayCleanupStatus.Completed;
         if (prior?.Status == WorkStatus.NeedsReview)
             return RelayCleanupStatus.NeedsReview;
+        if (prior is null && writer is null)
+            return RelayCleanupStatus.NeedsReview;
 
         var observed = await ObserveAsync(taskId, target, requireCompleteManifest: prior is null, token);
         if (prior is null)
@@ -57,7 +68,7 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IDownloadCleanupRela
                 throw new InvalidOperationException("Cleanup intent already exists.");
             try
             {
-                await relay.DeleteFileAsync(target, token);
+                await writer!.DeleteFileAsync(target, token);
             }
             catch (RcException ex) when (ex.Failure == RcFailure.OutcomeUnknown)
             {

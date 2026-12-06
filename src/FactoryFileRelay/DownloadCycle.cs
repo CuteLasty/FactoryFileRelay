@@ -8,7 +8,10 @@ internal sealed record DownloadCycleFile(string BatchId, string RelativePath, Do
 
 internal sealed record DownloadCycleResult(IReadOnlyList<DownloadCycleFile> Files,
     IReadOnlyList<RelayCleanupTarget> AwaitingCleanup, DownloadCycleFailure? DiscoveryFailure = null,
-    RcFailure? DiscoveryRemoteFailure = null);
+    RcFailure? DiscoveryRemoteFailure = null)
+{
+    public int ReconciledCleanup { get; init; }
+}
 
 internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay,
     DiscoveryRetryPolicy? discoveryRetry = null, TimeProvider? clock = null)
@@ -25,17 +28,26 @@ internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay
         if (budget?.TryReserve() is { } decision && decision != DiscoveryRetryDecision.Attempt)
             return new([], PendingCleanup(taskId), decision == DiscoveryRetryDecision.Waiting
                 ? DownloadCycleFailure.RetryWaiting : DownloadCycleFailure.RetryExhausted);
+        var reconciled = 0;
         try
         {
+            var cleanup = new DownloadRelayCleanup(store, relay);
+            foreach (var finalized in store.LandingsAwaitingCleanup(taskId, onlyStarted: true))
+            {
+                if (DownloadRelayCleanup.ReadTarget(finalized).Scope == relay.Scope &&
+                    await cleanup.ReconcileAsync(taskId, finalized.Key.BatchId, finalized.Key.RelativePath, token)
+                        == RelayCleanupStatus.Completed)
+                    reconciled++;
+            }
             batches = await new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, taskId)).DiscoverAsync(token);
         }
         catch (RcException ex)
         {
-            return new([], PendingCleanup(taskId), DownloadCycleFailure.Remote, ex.Failure);
+            return new([], PendingCleanup(taskId), DownloadCycleFailure.Remote, ex.Failure) { ReconciledCleanup = reconciled };
         }
         catch (InvalidDataException)
         {
-            return new([], PendingCleanup(taskId), DownloadCycleFailure.InvalidData);
+            return new([], PendingCleanup(taskId), DownloadCycleFailure.InvalidData) { ReconciledCleanup = reconciled };
         }
         budget?.Reset();
 
@@ -71,7 +83,7 @@ internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay
             }
         }
 
-        return new(files, PendingCleanup(taskId));
+        return new(files, PendingCleanup(taskId)) { ReconciledCleanup = reconciled };
     }
 
     private RelayCleanupTarget[] PendingCleanup(string taskId) => store.LandingsAwaitingCleanup(taskId)

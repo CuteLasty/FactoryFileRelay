@@ -192,6 +192,7 @@ internal static class DownloadOnceCommand
             ["previouslyFinalized"] = previouslyFinalized,
             ["incomplete"] = incomplete,
             ["awaitingCleanup"] = result.AwaitingCleanup.Count,
+            ["reconciledCleanup"] = result.ReconciledCleanup,
             ["discoveryFailure"] = result.DiscoveryFailure?.ToString(),
             ["discoveryRemoteFailure"] = result.DiscoveryRemoteFailure?.ToString(),
             ["reasons"] = reasons,

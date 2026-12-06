@@ -337,7 +337,23 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(incoming.FullName, member)));
             Assert.False(File.Exists(Path.Combine(incoming.FullName, "done.txt")));
 
+            using (var state = StateSession.TryOpen(receivingState.FullName)!)
+            {
+                var key = new WorkKey(WorkOperation.Landing, "drive-receive-test", batch, member);
+                var target = DownloadRelayCleanup.ReadTarget(state.Store.Find(key)!);
+                Assert.True(state.Store.TryBegin(key with { Operation = WorkOperation.Cleanup },
+                    System.Text.Json.JsonSerializer.Serialize(target)));
+            }
             await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}/{member}" });
+            using var recoveryOutput = new StringWriter();
+            Assert.Equal(0, CliApplication.Run(["download-once", endpoint.AbsoluteUri, scope, "drive-receive-test",
+                incoming.FullName, receivingState.FullName], recoveryOutput, TextWriter.Null));
+            using (var recovered = System.Text.Json.JsonDocument.Parse(recoveryOutput.ToString()))
+            {
+                Assert.Equal(1, recovered.RootElement.GetProperty("reconciledCleanup").GetInt32());
+                Assert.Equal(0, recovered.RootElement.GetProperty("awaitingCleanup").GetInt32());
+                Assert.Equal(0, recovered.RootElement.GetProperty("delivered").GetInt32());
+            }
             await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}/done.txt" });
             foreach (var folder in new[] { $"{container}/{batch}/nested", $"{container}/{batch}", container })
                 await Call("operations/rmdir", new { fs = root, remote = folder });

@@ -183,7 +183,7 @@ internal sealed class WorkStore(SqliteConnection connection)
         return batches;
     }
 
-    public IReadOnlyList<WorkRecord> LandingsAwaitingCleanup(string taskId)
+    public IReadOnlyList<WorkRecord> LandingsAwaitingCleanup(string taskId, bool onlyStarted = false)
     {
         if (!TaskIdentity.IsValid(taskId))
             throw new ArgumentException("Invalid task ID.", nameof(taskId));
@@ -198,9 +198,15 @@ internal sealed class WorkStore(SqliteConnection connection)
                         AND cleanup.batch_id = landing.batch_id AND cleanup.relative_path = landing.relative_path
                         AND cleanup.status = 'Completed'
                 )
+                AND ($onlyStarted = 0 OR EXISTS (
+                    SELECT 1 FROM work AS cleanup WHERE cleanup.operation = 'Cleanup' AND cleanup.task_id = landing.task_id
+                        AND cleanup.batch_id = landing.batch_id AND cleanup.relative_path = landing.relative_path
+                        AND cleanup.status = 'Pending'
+                ))
             ORDER BY landing.batch_id, landing.relative_path
             """;
         command.Parameters.AddWithValue("$task", taskId);
+        command.Parameters.AddWithValue("$onlyStarted", onlyStarted ? 1 : 0);
         using var reader = command.ExecuteReader();
         var records = new List<WorkRecord>();
         while (reader.Read())
