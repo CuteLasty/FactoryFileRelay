@@ -1,8 +1,12 @@
+using System.Diagnostics;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace FactoryFileRelay.Tests;
 
@@ -15,10 +19,226 @@ public sealed class IsolatedDriveTheoryAttribute : TheoryAttribute
     }
 }
 
+public sealed class IsolatedRcloneProcessFactAttribute : FactAttribute
+{
+    public IsolatedRcloneProcessFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FFR_DRIVE_TEST_ROOT")) ||
+            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FFR_DRIVE_TEST_RCLONE_EXE")))
+            Skip = "Requires an isolated Drive root and an explicit rclone binary.";
+    }
+}
+
 [Collection("Isolated Drive")]
-public sealed class DriveInterruptionTests
+public sealed class DriveInterruptionTests(ITestOutputHelper output)
 {
     private const string Member = "synthetic.bin";
+
+    [IsolatedRcloneProcessFact]
+    public async Task StoppingDedicatedRcloneDuringUploadLeavesUnconfirmedBatchForReadOnlyRecovery()
+    {
+        const int size = 8 * 1024 * 1024;
+        var root = Required("FFR_DRIVE_TEST_ROOT");
+        var container = "ffr-rc-restart-" + Guid.NewGuid().ToString("N");
+        var scope = root + (root.EndsWith(':') ? "" : "/") + container;
+        var fixture = Directory.CreateTempSubdirectory("ffr-rc-restart-");
+        var source = fixture.CreateSubdirectory("source");
+        var statePath = fixture.CreateSubdirectory("state").FullName;
+        var filePath = Path.Combine(source.FullName, Member);
+        var task = new ScanTask { TaskId = "rc-restart", SourceRoot = source.FullName, DriveFolder = scope, WaitMinutes = 0 };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var token = timeout.Token;
+        await using var server = new DedicatedRc(Required("FFR_DRIVE_TEST_RCLONE_EXE"));
+        using var remote = new RcloneRc(server.Endpoint, server.User, server.Password, scope);
+        var created = false;
+        try
+        {
+            await File.WriteAllBytesAsync(filePath, RandomBytes(size), token);
+            await server.StartAsync("256k", token);
+            await CallAsync("operations/mkdir", container, token);
+            created = true;
+            using (var relay = new RcloneUploadRelay(server.Endpoint, server.User, server.Password, scope, source.FullName))
+            {
+                // StateSession stays on its owning thread while this test polls the separate RC process.
+                var active = Task.Run(() =>
+                {
+                    using var state = StateSession.TryOpen(statePath)!;
+                    return new UploadCycle(state.Store, relay, TimeProvider.System).RunAsync(task, token).GetAwaiter().GetResult();
+                }, token);
+                try
+                {
+                    var transferred = await server.WaitForPartialTransferAsync(size, active, token);
+                    output.WriteLine($"Stopped rclone after RC reported {transferred} of {size} bytes.");
+                    await server.StopAsync();
+                }
+                finally
+                {
+                    if (!active.IsCompleted)
+                        await server.StopAsync();
+                    var interrupted = await active.WaitAsync(token);
+                    Assert.Equal(UploadTransferStatus.OutcomeUnknown, Assert.Single(interrupted.Batches).Publication!.Transfer!.Status);
+                }
+            }
+
+            await server.StartAsync("off", token);
+            using var observer = new WriteObserver(scope);
+            using var recoveredRelay = new RcloneUploadRelay(server.Endpoint, server.User, server.Password, scope,
+                source.FullName, observer);
+            using (var state = StateSession.TryOpen(statePath)!)
+            {
+                var pending = Assert.Single(state.Store.PendingUploadBatches(task.TaskId));
+                var key = new WorkKey(WorkOperation.UploadTransfer, task.TaskId, pending.BatchId, Member);
+                Assert.Equal(WorkStatus.Pending, state.Store.Find(key)?.Status);
+                var recovered = new UploadCycle(state.Store, recoveredRelay, TimeProvider.System)
+                    .RunAsync(task, token).GetAwaiter().GetResult();
+                var batch = Assert.Single(recovered.Batches);
+                Assert.Equal(pending.BatchId, batch.BatchId);
+                Assert.True(batch.Resumed);
+                Assert.Contains(batch.Publication!.Transfer!.Status,
+                    new[] { UploadTransferStatus.OutcomeUnknown, UploadTransferStatus.IntegrityFailed });
+                Assert.Null(state.Store.Find(key with { Operation = WorkOperation.Publication, RelativePath = "" }));
+            }
+            Assert.Empty(observer.Writes);
+            Assert.True(File.Exists(filePath));
+            var finalEntries = await remote.ListPublicationAsync("", true, token);
+            Assert.DoesNotContain(finalEntries, item => item.Path.EndsWith("/" + BatchCompletion.Name, StringComparison.Ordinal));
+            output.WriteLine($"Visible remote payload files: {finalEntries.Count(item => !item.IsDir)}.");
+        }
+        finally
+        {
+            try
+            {
+                if (created)
+                {
+                    if (!server.Running)
+                    {
+                        using var cleanupTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                        await server.StartAsync("off", cleanupTimeout.Token);
+                    }
+                    var entries = await remote.ListPublicationAsync("", true, default);
+                    foreach (var file in entries.Where(item => !item.IsDir))
+                        await CallAsync("operations/deletefile", $"{container}/{file.Path}", default);
+                    foreach (var folder in entries.Where(item => item.IsDir).OrderByDescending(item => item.Path.Length))
+                        await CallAsync("operations/rmdir", $"{container}/{folder.Path}", default);
+                    await CallAsync("operations/rmdir", container, default);
+                }
+            }
+            finally
+            {
+                fixture.Delete(recursive: true);
+            }
+        }
+
+        async Task CallAsync(string operation, string path, CancellationToken cancellationToken)
+        {
+            using var response = await server.Client.PostAsJsonAsync(operation, new { fs = root, remote = path }, cancellationToken);
+            Assert.True(response.IsSuccessStatusCode, $"RC {operation} returned HTTP {(int)response.StatusCode}.");
+        }
+    }
+
+    private static byte[] RandomBytes(int length) =>
+        System.Security.Cryptography.RandomNumberGenerator.GetBytes(length);
+
+    private sealed class DedicatedRc : IAsyncDisposable
+    {
+        private readonly string executable;
+        private Process? process;
+
+        public DedicatedRc(string executable)
+        {
+            if (!Path.IsPathFullyQualified(executable) || !File.Exists(executable))
+                throw new ArgumentException("Specify an absolute rclone executable path.", nameof(executable));
+            this.executable = executable;
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            Endpoint = new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/");
+            Client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+            {
+                BaseAddress = Endpoint,
+                Timeout = TimeSpan.FromSeconds(15),
+            };
+            Client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
+                Convert.ToBase64String(Encoding.UTF8.GetBytes($"{User}:{Password}")));
+        }
+
+        public Uri Endpoint { get; }
+        public string User { get; } = "isolated-process-stop";
+        public string Password { get; } = Guid.NewGuid().ToString("N");
+        public HttpClient Client { get; }
+        public bool Running => process is not null && !process.HasExited;
+
+        public async Task StartAsync(string limit, CancellationToken token)
+        {
+            if (process is not null)
+                throw new InvalidOperationException("Stop the dedicated rclone process before starting it.");
+            var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
+            foreach (var arg in new[] { "rcd", "--rc-addr", Endpoint.Authority, "--bwlimit", limit })
+                start.ArgumentList.Add(arg);
+            start.Environment["RCLONE_RC_USER"] = User;
+            start.Environment["RCLONE_RC_PASS"] = Password;
+            process = Process.Start(start)!;
+            while (Running)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    using var response = await Client.PostAsJsonAsync("core/pid", new { }, token);
+                    if (response.IsSuccessStatusCode)
+                    {
+                        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+                        Assert.Equal(process.Id, body.RootElement.GetProperty("pid").GetInt32());
+                        return;
+                    }
+                }
+                catch (HttpRequestException)
+                {
+                    // Listener is still starting.
+                }
+                await Task.Delay(100, token);
+            }
+            throw new InvalidOperationException("Dedicated rclone process exited before becoming ready.");
+        }
+
+        public async Task<long> WaitForPartialTransferAsync(int size, Task upload, CancellationToken token)
+        {
+            while (!upload.IsCompleted)
+            {
+                using var response = await Client.PostAsJsonAsync("core/stats", new { }, token);
+                response.EnsureSuccessStatusCode();
+                using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+                if (body.RootElement.TryGetProperty("transferring", out var transfers))
+                {
+                    foreach (var transfer in transfers.EnumerateArray())
+                    {
+                        var bytes = transfer.GetProperty("bytes").GetInt64();
+                        if (bytes > 0 && bytes < size && transfer.GetProperty("size").GetInt64() == size)
+                            return bytes;
+                    }
+                }
+                await Task.Delay(100, token);
+            }
+            throw new InvalidOperationException("Upload ended before partial progress could be observed.");
+        }
+
+        public async Task StopAsync()
+        {
+            if (process is null)
+                return;
+            using (process)
+            {
+                if (!process.HasExited)
+                    process.Kill();
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            process = null;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await StopAsync();
+            Client.Dispose();
+        }
+    }
 
     [IsolatedDriveTheory]
     [InlineData(Member, true)]

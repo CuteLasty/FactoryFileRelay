@@ -49,7 +49,7 @@
 
 ## 4. RC 能力驗證與轉接器
 
-**狀態：隔離 Drive 正常操作、改名結果遺失、上傳及完成清單的 RC 呼叫取消與對帳已驗收。** rclone 程序在資料傳輸途中停止的情境仍待獨立驗收。詳見 [progress.md](progress.md) 與 [ADR 0004](adr/0004-transfer-integrity.md)。
+**狀態：隔離 Drive 正常操作、改名結果遺失、上傳及完成清單的 RC 呼叫取消與對帳，以及專用 rclone 在上傳途中終止並重啟均已驗收。** 下載中終止另列接收端故障驗收。詳見 [progress.md](progress.md) 與 [ADR 0004](adr/0004-transfer-integrity.md)。
 
 - **Goal**：驗證 RC 基礎操作、目錄改名及 Size／Hash 能力，讓傳輸流程依賴可測的介面。
 - **Files expected to change**：`src/` RC 轉接器，`tests/` 假 RC 與隔離整合測試，`docs/progress.md`，必要時依驗證結果更新架構或 ADR。
