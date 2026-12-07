@@ -646,6 +646,33 @@ public sealed class StateTests : IDisposable
     }
 
     [Fact]
+    public void CredentialProviderCheckUsesSyntheticFilesAndSuppressesPaths()
+    {
+        var tokenPath = Path.Combine(directory.FullName, "credential.txt");
+        File.WriteAllText(tokenPath, "protected-fixture");
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(0, CliApplication.Run(["service-check", "credential-provider", tokenPath], output, error));
+        using (var row = JsonDocument.Parse(output.ToString()))
+        {
+            Assert.Equal("credentialProviderReplace", row.RootElement.GetProperty("check").GetString());
+            Assert.Equal(JsonValueKind.Null, row.RootElement.GetProperty("failure").ValueKind);
+        }
+        Assert.Empty(error.ToString());
+        Assert.Equal("protected-fixture", File.ReadAllText(tokenPath));
+        Assert.Equal(tokenPath, Assert.Single(Directory.GetFiles(directory.FullName)));
+
+        foreach (var invalid in new[] { "relative.txt", Path.Combine(directory.FullName, "missing", "token") })
+        {
+            output.GetStringBuilder().Clear();
+            Assert.Equal(4, CliApplication.Run(["service-check", "credential-provider", invalid], output, error));
+            using var row = JsonDocument.Parse(output.ToString());
+            Assert.Equal(JsonValueKind.String, row.RootElement.GetProperty("failure").ValueKind);
+            Assert.DoesNotContain("token", output.ToString());
+        }
+    }
+
+    [Fact]
     public void ServiceCheckVerifiesExistingStateAndReportsRemoteFailureWithoutPaths()
     {
         var yaml = WriteReceiveYaml("receive-b", "incoming-b", "drive:relay/b", "rename");

@@ -12,10 +12,12 @@ internal static class ServiceCheckCommand
     public static int Run(string[] args, TextWriter output, TextWriter error,
         Func<Uri, string, Task>? checkRemote = null)
     {
+        if (args is ["service-check", "credential-provider", var credentialFile])
+            return CheckCredentialProvider(credentialFile, output);
         if (args is not (["service-check", "receive", _] or ["service-check", "receive", _, "--cleanup"]
             or ["service-check", "upload", _, _, _]))
         {
-            error.WriteLine("Usage: FactoryFileRelay service-check receive <receive.yaml> [--cleanup] | service-check upload <loopback-url> <scan.yaml> <state-directory>");
+            error.WriteLine("Usage: FactoryFileRelay service-check receive <receive.yaml> [--cleanup] | service-check upload <loopback-url> <scan.yaml> <state-directory> | service-check credential-provider <absolute-token-file>");
             return 2;
         }
 
@@ -76,6 +78,62 @@ internal static class ServiceCheckCommand
             output.WriteLine(JsonSerializer.Serialize(new { check, taskId, failure }));
             return failure is null ? 0 : 4;
         }
+    }
+
+    private static int CheckCredentialProvider(string credentialFile, TextWriter output)
+    {
+        string? failure = null;
+        try
+        {
+            if (!Path.IsPathFullyQualified(credentialFile) || Path.GetFileName(credentialFile) is "" or "." or "..")
+                throw new InvalidDataException("An absolute token file path is required.");
+
+            var path = Path.GetFullPath(credentialFile);
+            var directory = Path.GetDirectoryName(path)!;
+            DownloadStaging.VerifyLocalRoot(directory);
+            // Probe the provider's directory with synthetic content, without opening the credential file.
+            var probe = Path.Combine(directory, $".ffr-provider-check-{Guid.NewGuid():N}.tmp");
+            var replacement = probe + ".next";
+            var probeCreated = false;
+            var replacementCreated = false;
+            try
+            {
+                using (var original = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    probeCreated = true;
+                    original.WriteByte(0);
+                }
+                using (var next = new FileStream(replacement, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    replacementCreated = true;
+                    next.WriteByte(1);
+                }
+                File.Move(replacement, probe, overwrite: true);
+                replacementCreated = false;
+                using var observed = new FileStream(probe, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                if (observed.ReadByte() != 1)
+                    throw new IOException("Credential replacement was not visible to a new reader.");
+            }
+            finally
+            {
+                try
+                {
+                    if (replacementCreated)
+                        File.Delete(replacement);
+                }
+                finally
+                {
+                    if (probeCreated)
+                        File.Delete(probe);
+                }
+            }
+        }
+        catch (Exception ex) when (IsCheckFailure(ex))
+        {
+            failure = ex.GetType().Name;
+        }
+        output.WriteLine(JsonSerializer.Serialize(new { check = "credentialProviderReplace", failure }));
+        return failure is null ? 0 : 4;
     }
 
     private static Configuration Load(string[] args)

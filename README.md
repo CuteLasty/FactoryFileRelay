@@ -167,6 +167,8 @@ dotnet run --project src/FactoryFileRelay -- download-cleanup path/to/receive.ya
 
 長期執行可用 `FFR_DRIVE_ACCESS_TOKEN_FILE` 指向受保護的絕對檔案路徑。由外部憑證管理程序取得短效 token，並原子替換只含一個 token 的檔案。每次 Drive 操作都會重新讀取；同一次條件清理的讀取與寫入使用相同 token。請只設定一種憑證來源。用 `service-check receive <receive.yaml> --cleanup` 可檢查目前帳號能否讀取且解析憑證來源；Drive 清理授權須另外驗收。
 
+以憑證供應程序的帳號執行 `service-check credential-provider <absolute-token-file>`，可預檢憑證所在目錄的建立、同目錄替換及讀回能力。命令使用兩個暫用檔，完全無須提供憑證值，失敗回傳 `4` 並輸出失敗類型。現有憑證檔的專屬權限及實際換發仍須以供應程序驗收。
+
 要在接收輪次內自動清理，在接收 YAML 頂層設定 `cleanupAfterReceive: true`（預設關閉）。YAML 版的 `download-once` 與 `download-watch` 會在同一把工作鎖下接收、清理已完成交付或 Skip 的新版資料檔，再收尾符合條件的批次。可先使用相同 YAML 執行 `service-check receive` 預檢憑證來源。接收摘要包含清理筆數、完成批次數與待查數。
 
 接收 YAML 的 `maxParallel` 可限制同時執行的任務數（1 至 32，預設 1），適用於 YAML 版的 `download-once` 與 `download-watch`。並行時，摘要與輪替日誌會在整輪結束後按設定順序寫入。請確認各任務的 Drive 目錄實際獨立，包括 remote 別名及捷徑。
