@@ -49,8 +49,12 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
         RunAsync(filesPerTask: 50, bytesPerFile: 5 * 1024 * 1024, autoCleanup: false, firstWaveSize: 25,
             waitForEligibility: true, timeoutMinutes: 45);
 
+    [IsolatedDriveCleanupFact]
+    public Task CleanupResumesAfterReplacingRejectedCredentialFile() =>
+        RunAsync(filesPerTask: 1, bytesPerFile: 9, autoCleanup: false, rotateCleanupCredential: true);
+
     private async Task RunAsync(int filesPerTask, int bytesPerFile, bool autoCleanup, int firstWaveSize = 0,
-        bool waitForEligibility = false, int? timeoutMinutes = null)
+        bool waitForEligibility = false, int? timeoutMinutes = null, bool rotateCleanupCredential = false)
     {
         var staggered = firstWaveSize > 0;
         var endpoint = new Uri(Required("FFR_DRIVE_TEST_RC_URL"));
@@ -79,7 +83,7 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
         var uploadYaml = Path.Combine(fixture.FullName, "scan.yaml");
         var receiveYaml = Path.Combine(fixture.FullName, "receive.yaml");
         var uploadState = fixture.CreateSubdirectory("upload-state").FullName;
-        fixture.CreateSubdirectory("receive-state");
+        var receiveState = fixture.CreateSubdirectory("receive-state").FullName;
         var created = false;
 
         try
@@ -129,7 +133,10 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
             if (!autoCleanup)
             {
                 timing.Restart();
-                VerifyCleanupRound(expected: filesPerTask);
+                if (rotateCleanupCredential)
+                    VerifyCleanupAfterCredentialRotation();
+                else
+                    VerifyCleanupRound(expected: filesPerTask);
                 output.WriteLine($"Two-task cleanup elapsed milliseconds: {timing.ElapsedMilliseconds}");
             }
             await VerifyUploadRoundAsync(expected: 0);
@@ -309,6 +316,41 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 Assert.Equal(expected == 0 ? 0 : staggered ? 2 : 1, summary.RootElement.GetProperty("finalizedBatches").GetInt32());
                 if (expected > 0)
                     output.WriteLine($"Task {task} cleanup elapsed milliseconds: {timing.ElapsedMilliseconds}");
+            }
+        }
+
+        void VerifyCleanupAfterCredentialRotation()
+        {
+            var validCredential = DriveAccessTokenSource.FromEnvironment()(token).GetAwaiter().GetResult();
+            var tokenPath = Path.Combine(fixture.FullName, "cleanup-token");
+            var replacementPath = Path.Combine(fixture.FullName, "cleanup-token-next");
+            using var api = DriveConditionalTrash.CreateClient();
+            var cleanup = new DriveConditionalTrash(api, DriveAccessTokenSource.Create(null, tokenPath));
+            using var state = StateSession.TryOpen(receiveState)!;
+            foreach (var task in tasks)
+            {
+                File.WriteAllText(tokenPath, "invalid-fixture-token");
+                using var relay = new RcloneDownloadRelay(endpoint, user, password, $"{scope}/{task}",
+                    Path.Combine(fixture.FullName, $"in-{task}"), trash: cleanup);
+                var cycle = new DownloadCleanupCycle(state.Store, relay);
+                var landing = Assert.Single(state.Store.LandingsAwaitingCleanup(task));
+                var cleanupKey = landing.Key with { Operation = WorkOperation.Cleanup };
+                var rejected = cycle.RunAsync(task, finalize: true, token).GetAwaiter().GetResult();
+                Assert.Equal(0, rejected.Completed);
+                Assert.Equal(1, rejected.NeedsReview);
+                Assert.Equal(0, rejected.FinalizedBatches);
+                Assert.Null(state.Store.Find(cleanupKey));
+                var remoteFiles = relay.ListPublicationAsync(landing.Key.BatchId, true, token).GetAwaiter().GetResult();
+                Assert.Contains(remoteFiles, file => !file.IsDir && file.Path == landing.Key.RelativePath);
+                Assert.NotNull(BatchCompletion.FindMarker(remoteFiles));
+
+                File.WriteAllText(replacementPath, validCredential);
+                File.Move(replacementPath, tokenPath, overwrite: true);
+                var resumed = cycle.RunAsync(task, finalize: true, token).GetAwaiter().GetResult();
+                Assert.False(resumed.Incomplete);
+                Assert.Equal(1, resumed.Completed);
+                Assert.Equal(1, resumed.FinalizedBatches);
+                Assert.Equal(WorkStatus.Completed, state.Store.Find(cleanupKey)!.Status);
             }
         }
 

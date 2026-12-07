@@ -24,6 +24,8 @@ dotnet run --project src/FactoryFileRelay
 
 增加至 100 檔時，另設 `FFR_DRIVE_TEST_100_FILES=1` 並只篩選 `ParallelRelayMeasuresHundredFileBacklog`。兩個任務各分兩輪發布 50 個 5 MiB 檔案，共 500 MiB。需預留至少 1,000 MiB 本機空間供來源及接收檔案，並提供涵蓋執行期間的清理憑證。案例記錄每輪累積積壓及各任務清理耗時。
 
+`CleanupResumesAfterReplacingRejectedCredentialFile` 使用相同隔離 RC 與清理憑證設定。測試先以無效憑證觸發 Drive 拒絕，確認資料及完成檔保留，再原子替換測試專用的憑證檔，以同一個清理流程接續。測試結束會移除測試專用憑證檔。
+
 較窄的 `InterruptedRcWriteUsesSavedIntentAcrossRestart` 案例只需隔離 RC 設定。它取消上傳端的 RC 呼叫、重開狀態，再確認真正的 Drive 寫入已完成時能對帳，未送出的寫入結果不明時會保留待處理。
 
 `StoppingDedicatedRcloneDuringUploadLeavesUnconfirmedBatchForReadOnlyRecovery` 需要隔離 Drive 根目錄及 `FFR_DRIVE_TEST_RCLONE_EXE`（rclone 的絕對路徑）。測試自行啟動專用 loopback RC，確認傳輸已有部分進度後，只停止並重啟該測試程序，再核對原批次與清理測試資料。
