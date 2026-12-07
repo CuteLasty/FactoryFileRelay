@@ -6,6 +6,9 @@
 
 ## 快速入門
 
+Windows x64 的服務安裝包與部署前準備見 [Windows 安裝](docs/deployment.md)。
+從原始碼建立安裝包可執行 `./installer/New-FactoryFileRelayPackage.ps1 -OutputDirectory ./bin/installer`。
+
 需求：.NET SDK 10.0.303 或相容的 10.0 修補版本。
 
 ```powershell
