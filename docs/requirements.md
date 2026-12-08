@@ -56,7 +56,7 @@
 ## External dependencies｜外部依賴
 
 - **已確認**：工廠設備、兩端檔案系統與網路、rclone RC API、Google Drive 及 OAuth 授權。
-- **待決**：GitHub Pages 是目前的假設。正式發布位置及 OAuth 公開資訊內容待確認。
+- **已確認**：公開資訊使用 GitHub Pages。正式網域及發布前的內容審核待確認。
 
 ## Failure scenarios｜失敗情境
 
