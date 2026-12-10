@@ -1665,8 +1665,45 @@ public sealed class StateTests : IDisposable
         new DownloadRelayCleanup(store, relay).CleanAsync(landing.TaskId, landing.BatchId, landing.RelativePath, default)
             .GetAwaiter().GetResult();
 
+    [Fact]
+    public void BaseFolderFinalization_RequiresOriginalParentAndRecoversWithoutRepeatingWrite()
+    {
+        const string batch = "20261210120000";
+        const string task = "receive";
+        var root = directory.CreateSubdirectory("base-finalize");
+        var payload = "synthetic"u8.ToArray();
+        File.WriteAllBytes(Path.Combine(root.FullName, "photo.jpg"), payload);
+        var relay = new BaseMarkerRelay(root.FullName) { MarkerName = batch + ".txt" };
+        SeedBaseFolder(relay, batch, payload);
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+        {
+            var store = state.Store;
+            var plan = Assert.Single(DiscoverBaseFolder(store, relay, task));
+            Assert.Equal((0, 0), FinalizeBaseFolder(store, relay, task, "base-id"));
+            var landing = new WorkKey(WorkOperation.Landing, task, batch, "photo.jpg");
+            var skipped = new LandingSkipIntent(relay.Scope, relay.LocalRoot, plan.DirectoryId,
+                Assert.Single(plan.Files).ObjectId, landing.RelativePath, true, plan.BaseFolderMarker);
+            Assert.True(store.TryRecordLandingSkip(landing, JsonSerializer.Serialize(skipped)));
+            Assert.Equal(RelayCleanupStatus.Completed, CleanBaseMember(store, relay, landing));
+            Assert.Equal((0, 1), FinalizeBaseFolder(store, relay, task, "other-parent"));
+            Assert.Equal(0, relay.MarkerDeletes);
+            Assert.Equal((0, 1), FinalizeBaseFolder(store, relay, task, "base-id"));
+            Assert.Equal(1, relay.MarkerDeletes);
+        }
+
+        using var restarted = StateSession.TryOpen(directory.FullName)!;
+        relay.Duplicate = true; // A new object at the old name does not confirm the earlier write.
+        Assert.Equal((0, 1), FinalizeBaseFolder(restarted.Store, relay, task, "base-id"));
+        relay.Duplicate = false;
+        Assert.Equal((1, 0), FinalizeBaseFolder(restarted.Store, relay, task, "base-id"));
+        Assert.Equal(1, relay.MarkerDeletes);
+    }
+
+    private static (int, int) FinalizeBaseFolder(WorkStore store, BaseMarkerRelay relay, string task, string parent) =>
+        new DownloadCompletionCleanup(store, relay, parent).RunAsync(task, default).GetAwaiter().GetResult();
+
     private sealed class BaseMarkerRelay(string root) : UploadRelay(root, "success"), IBaseFolderCompletionWriter,
-        IDownloadStagingRelay, IDownloadCleanupRelay
+        ICompletionCleanupRelay, IBaseFolderCleanupRelay, IDownloadCleanupRelay
     {
         private byte[]? marker;
         private string markerId = "marker-id";
@@ -1680,6 +1717,21 @@ public sealed class StateTests : IDisposable
         public List<string> ListedPaths { get; } = [];
         public string LocalRoot => SourceRoot;
         public int MemberDeletes { get; private set; }
+        public int MarkerDeletes { get; private set; }
+
+        public Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token) => throw new NotSupportedException();
+
+        public Task<bool> VerifyBatchParentAsync(CompletionCleanupIntent intent, CancellationToken token) =>
+            Task.FromResult(intent.BaseFolderId == "base-id");
+
+        public async Task DeleteCompletionAsync(CompletionCleanupIntent intent, CancellationToken token)
+        {
+            if (!await VerifyBatchParentAsync(intent, token))
+                throw new CleanupWriteRejectedException();
+            MarkerDeletes++;
+            marker = null;
+            throw new RcException("drive/trash", RcFailure.OutcomeUnknown);
+        }
 
         public Task DeleteFileAsync(RelayCleanupTarget target, CancellationToken token)
         {

@@ -65,7 +65,29 @@ internal sealed class DriveConditionalTrash(HttpClient client, Func<Cancellation
         }
     }
 
-    private static bool IsDriveId(string id) => Regex.IsMatch(id, @"\A[A-Za-z0-9_-]+\z");
+    internal async Task<bool> VerifyDirectoryParentAsync(string id, string parentId, string name, CancellationToken token)
+    {
+        if (!IsDriveId(id) || !IsDriveId(parentId) || id == parentId)
+            return false;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                $"https://www.googleapis.com/drive/v2/files/{id}?supportsAllDrives=true&fields=id,title,mimeType,parents(id),labels(trashed)");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await accessToken(token));
+            using var response = await client.SendAsync(request, token);
+            return response.IsSuccessStatusCode &&
+                await response.Content.ReadFromJsonAsync<Metadata>(cancellationToken: token) is
+                    { MimeType: "application/vnd.google-apps.folder", Parents: [{ Id: var parent }], Labels.Trashed: false } folder &&
+                folder.Id == id && folder.Title == name && parent == parentId;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or InvalidDataException or
+            UnauthorizedAccessException || ex is OperationCanceledException && !token.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsDriveId(string id) => Regex.IsMatch(id, @"\A[A-Za-z0-9_-]+\z");
 
     private static bool Matches(Metadata? file, string id, string parentId, string name, bool trashed) =>
         file is { MimeType: { Length: > 0 }, Parents: [{ Id: var parent }], Labels.Trashed: var actual } &&
