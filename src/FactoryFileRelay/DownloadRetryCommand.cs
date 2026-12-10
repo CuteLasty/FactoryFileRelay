@@ -53,7 +53,8 @@ internal static class DownloadRetryCommand
             return new(DownloadLandingStatus.NeedsReview);
 
         var planner = new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, task.TaskId));
-        var batches = task.BaseFolderManifest ? await planner.DiscoverBaseFolderAsync(token) : await planner.DiscoverAsync(token);
+        var batches = relay is IBaseFolderCompletionReader
+            ? await planner.DiscoverBaseFolderAsync(token) : await planner.DiscoverAsync(token);
         var batch = batches.SingleOrDefault(item => item.BatchId == batchId);
         var candidate = batch?.Files.SingleOrDefault(item => item.RelativePath == member);
         return candidate is null

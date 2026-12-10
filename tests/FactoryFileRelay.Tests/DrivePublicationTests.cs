@@ -165,7 +165,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
         var password = Required("FFR_RC_PASSWORD");
         var container = "ffr-multi-" + Guid.NewGuid().ToString("N");
         var scope = root + (root.EndsWith(':') ? "" : "/") + container;
-        const string batch = "123_done";
+        const string batch = "123";
         const string member = "nested/photo.bin";
         using var validation = new RcloneRc(endpoint, user, password, root);
         using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
@@ -191,6 +191,15 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                     srcFs = fixture.FullName, srcRemote = "fixture.bin", dstFs = root,
                     dstRemote = $"{container}/{task}/{batch}/{member}",
                 });
+                using var taskRelay = new RcloneDownloadRelay(endpoint, user, password, $"{scope}/{task}",
+                    Path.Combine(fixture.FullName, task));
+                var directory = Assert.Single(await taskRelay.ListPublicationAsync("", false, default));
+                var bytes = Encoding.UTF8.GetBytes(payload);
+                var manifest = BatchCompletion.Encode(batch, directory.ID!,
+                    [new(member, bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)))]);
+                await File.WriteAllBytesAsync(Path.Combine(fixture.FullName, "manifest.txt"), manifest);
+                await Call("operations/copyfile", new { srcFs = fixture.FullName, srcRemote = "manifest.txt", dstFs = root,
+                    dstRemote = $"{container}/{task}/{batch}.txt" });
             }
 
             var yamlPath = Path.Combine(fixture.FullName, "receive.yaml");
@@ -229,6 +238,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                 Assert.Equal(2020, File.GetLastWriteTimeUtc(landed).Year);
 
                 await Call("operations/deletefile", new { fs = root, remote = $"{container}/{task}/{batch}/{member}" });
+                await Call("operations/deletefile", new { fs = root, remote = $"{container}/{task}/{batch}.txt" });
                 foreach (var folder in new[] { $"{container}/{task}/{batch}/nested", $"{container}/{task}/{batch}", $"{container}/{task}" })
                     await Call("operations/rmdir", new { fs = root, remote = folder });
             }
@@ -323,7 +333,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             var incoming = fixture.CreateSubdirectory("incoming");
             var receivingState = fixture.CreateSubdirectory("receiving-state");
             using var receiver = new RcloneDownloadRelay(endpoint, user, password, scope, incoming.FullName);
-            Assert.Empty(await new DownloadBatchPlanner(receiver).DiscoverAsync(default));
+            Assert.Empty(await new DownloadBatchPlanner(receiver).DiscoverBaseFolderAsync(default));
             using var publishOutput = new StringWriter();
             Assert.Equal(0, CliApplication.Run(["upload-once", endpoint.AbsoluteUri, yaml, stateDirectory, "drive-upload-test"],
                 publishOutput, TextWriter.Null));
@@ -334,8 +344,8 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                     .GetProperty("status").GetString());
             }
             Assert.False(File.Exists(path));
-            Assert.Equal(directory.ID, Assert.Single(await relay.ListPublicationAsync("", false, default)).ID);
-            var received = Assert.Single(await new DownloadBatchPlanner(receiver).DiscoverAsync(default));
+            Assert.Equal(directory.ID, Assert.Single(await relay.ListPublicationAsync("", false, default), item => item.IsDir).ID);
+            var received = Assert.Single(await new DownloadBatchPlanner(receiver).DiscoverBaseFolderAsync(default));
             Assert.True(received.CompletionMarker);
             Assert.Equal(member, Assert.Single(received.Files).RelativePath);
             Assert.Equal(0, CliApplication.Run(["download-once", endpoint.AbsoluteUri, scope, "drive-receive-test",
@@ -349,6 +359,8 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             var receiveYaml = Path.Combine(fixture.FullName, "receive.yaml");
             if (useCleanupCli)
             {
+                using var parentRelay = new RcloneRc(endpoint, user, password, root);
+                var parent = Assert.Single(await parentRelay.ListPublicationAsync("", false, default), item => item.Path == container);
                 await File.WriteAllTextAsync(receiveYaml, $"""
                     rcEndpoint: {endpoint.AbsoluteUri}
                     stateDirectory: receiving-state
@@ -357,6 +369,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                       - taskId: drive-receive-test
                         destinationRoot: incoming
                         driveFolder: {scope}
+                        baseFolderId: "{parent.ID}"
                     """);
                 using var cleanupOutput = new StringWriter();
                 using var credentialCheck = new StringWriter();
@@ -416,7 +429,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             }
             else
             {
-                await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}/done.txt" });
+                await Call("operations/deletefile", new { fs = root, remote = $"{container}/{batch}.txt" });
             }
             foreach (var folder in new[] { $"{container}/{batch}/nested", $"{container}/{batch}", container })
                 await Call("operations/rmdir", new { fs = root, remote = folder });

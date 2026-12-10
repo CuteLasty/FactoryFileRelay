@@ -74,9 +74,9 @@ dotnet run --project src/FactoryFileRelay -- upload-stage-once http://127.0.0.1:
 
 此命令會規劃或沿用原批次，回報逐檔驗證後的批次狀態。批次維持原名，來源保留。結束碼 `0` 為已驗證或無候選，`2` 為設定或執行錯誤，`3` 為鎖已占用，`4` 為有批次未驗證或須發布對帳。
 
-要在同一輪完成發布，可用 `upload-once`。它會在所有成員驗證通過後，於原批次目錄根目錄寫入 `done.txt`。此檔是包含批次 ID、相對路徑、大小及 SHA-256 的 JSON 清單。接收端驗證清單與遠端成員一致後才下載資料檔。
+要在同一輪完成發布，可用 `upload-once`。資料上傳至產品 Drive 資料夾下的 `<timestamp>/`，所有成員驗證通過後，同層發布包含批次 ID、相對路徑、大小及 SHA-256 的 JSON 清單 `<timestamp>.txt`。接收端從同層清單發現批次。
 
-要使用新版協定，請在配對的上傳與接收 YAML 任務各設 `baseFolderManifest: true`。新版在產品 Drive 資料夾第一層發布 `<timestamp>.txt`，接收端據此尋找同名批次目錄。若要啟用自動清理或執行 `download-cleanup`，接收任務另須設定 `baseFolderId` 為產品 Drive 資料夾的物件 ID。切換前請先完成原協定待處理的批次，再為配對任務切換協定。
+升級前請先處理舊格式的待處理批次，再同步升級兩端並移除現有 YAML 任務中的 `baseFolderManifest`。若要啟用自動清理或執行 `download-cleanup`，接收任務須設定 `baseFolderId` 為產品 Drive 資料夾的物件 ID。
 
 ```powershell
 dotnet run --project src/FactoryFileRelay -- upload-once http://127.0.0.1:5572/ path/to/scan.yaml path/to/state product-a
@@ -148,7 +148,7 @@ dotnet run --project src/FactoryFileRelay -- download-once path/to/receive.yaml
 
 接收端也可在前景持續執行。第一輪立即開始，每輪結束後等待 YAML 的 `pollSeconds`（預設 60 秒），再開始下一輪。按 Ctrl+C 停止。
 
-接收摘要的 `batchesReadyForCleanup` 表示本輪確認所有資料檔已有清理結果、且原 `done.txt` 仍可核對的批次數。此計數會在每輪重新驗證。
+接收摘要的 `batchesReadyForCleanup` 表示本輪確認所有資料檔已有清理結果、且同層 `<timestamp>.txt` 仍可核對的批次數。此計數會在每輪重新驗證。
 
 下載中斷後，可用 `download-status` 查詢指定接收任務的未完成落地紀錄。命令取得共用工作鎖後，以唯讀方式查詢既有 SQLite，無須 RC 憑證。預設隱藏路徑。加上 `--show-paths` 才會顯示通過範圍及意圖檢查的成員相對路徑。工作鎖被占用時回傳 `3`，設定或狀態無法讀取時回傳 `2`。
 
@@ -164,13 +164,13 @@ JSON 的 `members` 列出 `batchId`、`phase` 與 `canRequestRetry`。後者為�
 dotnet run --project src/FactoryFileRelay -- download-retry path/to/receive.yaml product-a 20261206120000 nested/photo.jpg
 ```
 
-要清理已落地或按規則 Skip 的新版批次資料檔，使用 `download-cleanup`。此命令將資料檔移入 Drive 資源回收筒，保留 `done.txt`。沿用 RC 驗證環境變數，另由執行環境提供有效的 `FFR_DRIVE_ACCESS_TOKEN`。發布後須限制其他程序移動批次與祖先目錄。摘要回報已完成、待查及略過的舊批次成員數，有待查成員時回傳 `4`。
+要清理已落地或按規則 Skip 的批次資料檔，使用 `download-cleanup`。命令將資料檔移入 Drive 資源回收筒，保留同層完成清單。沿用 RC 驗證環境變數，另由執行環境提供有效的 `FFR_DRIVE_ACCESS_TOKEN`。發布後須限制其他程序移動批次與祖先目錄。有待查成員時回傳 `4`。
 
 ```powershell
 dotnet run --project src/FactoryFileRelay -- download-cleanup path/to/receive.yaml product-a
 ```
 
-加上 `--finalize` 可在資料清理後，將符合收尾資格的 `done.txt` 移入資源回收筒。完成檔有獨立的 SQLite 意圖，寫入結果不明時可再次以 `--finalize` 進行唯讀對帳。摘要以 `finalizedBatches` 和 `finalizationNeedsReview` 回報結果。空批次資料夾會保留。
+加上 `--finalize` 可在資料清理後，將符合收尾資格的同層 `<timestamp>.txt` 移入資源回收筒。完成檔有獨立的 SQLite 意圖，寫入結果不明時可再次以 `--finalize` 進行唯讀對帳。摘要以 `finalizedBatches` 和 `finalizationNeedsReview` 回報結果。空批次資料夾會保留。
 
 長期執行可用 `FFR_DRIVE_ACCESS_TOKEN_FILE` 指向受保護的絕對檔案路徑。由外部憑證管理程序取得短效 token，並原子替換只含一個 token 的檔案。每次 Drive 操作都會重新讀取；同一次條件清理的讀取與寫入使用相同 token。請只設定一種憑證來源。用 `service-check receive <receive.yaml> --cleanup` 可檢查目前帳號能否讀取且解析憑證來源；Drive 清理授權須另外驗收。
 

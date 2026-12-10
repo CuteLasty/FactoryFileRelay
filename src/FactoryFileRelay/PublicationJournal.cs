@@ -28,7 +28,8 @@ internal sealed class PublicationJournal(WorkStore store, PublicationReconciler 
             JsonSerializer.Serialize(new PublicationIntent(scope, directoryId, snapshot, completionMarker, baseFolderMarker)));
     }
 
-    public async Task<PublicationObservation> RecoverAsync(string taskId, string batch, CancellationToken cancellationToken)
+    public async Task<PublicationObservation> RecoverAsync(string taskId, string batch, CancellationToken cancellationToken,
+        bool requireBaseFolder = false)
     {
         var key = Key(taskId, batch);
         var record = store.Find(key) ?? throw new InvalidOperationException("Publication intent was not saved.");
@@ -36,6 +37,8 @@ internal sealed class PublicationJournal(WorkStore store, PublicationReconciler 
         if (string.IsNullOrWhiteSpace(scope) || !string.Equals(scope, intent.Scope, StringComparison.Ordinal))
             throw new InvalidOperationException("Publication scope differs from the saved intent.");
 
+        if (requireBaseFolder && !intent.BaseFolderMarker)
+            return PublicationObservation.NeedsReview;
         if (record.Status == WorkStatus.Completed)
             return PublicationObservation.Published;
         if (record.Status == WorkStatus.NeedsReview)

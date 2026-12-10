@@ -19,7 +19,7 @@ internal static class DownloadCleanupCommand
             var config = ReceiveConfiguration.Load(args[1]);
             var task = config.Tasks.Find(item => item.TaskId.Equals(args[2], StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidDataException("Receive task is not configured.");
-            if (task.BaseFolderManifest && task.BaseFolderId is null)
+            if (task.BaseFolderId is null)
                 throw new InvalidDataException("Base Folder cleanup requires a configured Drive folder ID.");
             var accessToken = DriveAccessTokenSource.FromEnvironment();
 

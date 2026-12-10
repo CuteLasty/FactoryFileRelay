@@ -1707,17 +1707,20 @@ public sealed class StateTests : IDisposable
     {
         var receive = WriteReceiveYaml("receive-b", "incoming-b", "drive:relay/b", "rename");
         var content = File.ReadAllText(receive);
-        File.WriteAllText(receive, content + "\n    baseFolderManifest: true\n");
-        Assert.True(ReceiveConfiguration.Load(receive).Tasks[1].BaseFolderManifest);
+        File.WriteAllText(receive, content + "\n    baseFolderManifest: false\n");
+        Assert.Throws<InvalidDataException>(() => ReceiveConfiguration.Load(receive));
+        File.WriteAllText(receive, content + "\n");
+        Assert.Null(ReceiveConfiguration.Load(receive).Tasks[1].BaseFolderId);
         File.WriteAllText(receive, "cleanupAfterReceive: true\n" + File.ReadAllText(receive));
         Assert.Throws<InvalidDataException>(() => ReceiveConfiguration.Load(receive));
-        File.AppendAllText(receive, "    baseFolderId: base-id\n");
+        File.WriteAllText(receive, File.ReadAllText(receive).Replace("    destinationRoot: incoming-a", "    baseFolderId: base-a\n    destinationRoot: incoming-a") +
+            "    baseFolderId: base-id\n");
         Assert.Equal("base-id", ReceiveConfiguration.Load(receive).Tasks[1].BaseFolderId);
 
         var source = directory.CreateSubdirectory("base-cycle");
         File.WriteAllText(Path.Combine(source.FullName, "photo.jpg"), "synthetic");
         var relay = new BaseMarkerRelay(source.FullName);
-        var task = new ScanTask { TaskId = "upload", SourceRoot = source.FullName, DriveFolder = relay.Scope, BaseFolderManifest = true };
+        var task = new ScanTask { TaskId = "upload", SourceRoot = source.FullName, DriveFolder = relay.Scope };
         using var state = StateSession.TryOpen(directory.FullName)!;
         var clock = new BatchClock();
         var plan = new UploadBatchPlanner(state.Store, clock).Plan(task)!;

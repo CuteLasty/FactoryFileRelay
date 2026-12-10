@@ -112,7 +112,8 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
             Assert.Equal(partials.Order(StringComparer.Ordinal), Directory.EnumerateFiles(incoming).Order(StringComparer.Ordinal));
             var remoteEntries = await remote.ListPublicationAsync(batchId, true, token);
             Assert.Single(remoteEntries, item => item.Path == Member && item.Size == size);
-            Assert.NotNull(BatchCompletion.FindMarker(remoteEntries));
+            Assert.Contains(await remote.ListPublicationAsync("", false, token),
+                item => !item.IsDir && item.Path == batchId + ".txt");
             output.WriteLine($"Local temporary artifacts preserved: {partials.Length}.");
 
             var yaml = Path.Combine(fixture.FullName, "receive.yaml");
@@ -260,7 +261,7 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
             Assert.Empty(observer.Writes);
             Assert.True(File.Exists(filePath));
             var finalEntries = await remote.ListPublicationAsync("", true, token);
-            Assert.DoesNotContain(finalEntries, item => item.Path.EndsWith("/" + BatchCompletion.Name, StringComparison.Ordinal));
+            Assert.DoesNotContain(finalEntries, item => item.Path.EndsWith(".txt", StringComparison.Ordinal));
             output.WriteLine($"Visible remote payload files: {finalEntries.Count(item => !item.IsDir)}.");
         }
         finally
@@ -292,7 +293,7 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
     private static DownloadCycleResult RunReceive(string statePath, RcloneDownloadRelay relay, string taskId, CancellationToken token)
     {
         using var state = StateSession.TryOpen(statePath)!;
-        return new DownloadCycle(state.Store, relay).RunAsync(taskId, DownloadCollisionPolicy.Rename, token)
+        return new DownloadCycle(state.Store, relay, baseFolderManifest: true).RunAsync(taskId, DownloadCollisionPolicy.Rename, token)
             .GetAwaiter().GetResult();
     }
 
@@ -471,21 +472,21 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
             if (!applyWrite)
                 Assert.Empty(roots);
             else
-                Assert.Equal(batchId, Assert.Single(roots).Path);
+                Assert.Equal(batchId, Assert.Single(roots, item => item.IsDir).Path);
 
             using var recoveryHandler = new WriteObserver(scope);
             using var recoveryRelay = new RcloneUploadRelay(endpoint, user, password, scope, source.FullName, recoveryHandler);
             var result = RecoverCycle(task, recoveryRelay, statePath, batchId, applyWrite);
-            Assert.DoesNotContain(recoveryHandler.Writes, path => path.EndsWith("/" + interruptedFile, StringComparison.Ordinal));
+            Assert.DoesNotContain(recoveryHandler.Writes, path => IsInterruptedPath(path, interruptedFile));
             Assert.Equal(applyWrite ? 1 : 0, result.PublishedFiles);
             Assert.Equal(applyWrite && interruptedFile == Member ? 1 : 0, recoveryHandler.Writes.Count);
             if (applyWrite)
             {
-                var current = Assert.Single(await remote.ListPublicationAsync("", false, default));
-                Assert.Equal(roots[0].ID, current.ID);
+                var current = await remote.ListPublicationAsync("", false, default);
+                Assert.Equal(Assert.Single(roots, item => item.IsDir).ID, Assert.Single(current, item => item.IsDir).ID);
+                Assert.Single(current, item => item.Path == batchId + ".txt" && !item.IsDir);
                 var entries = await remote.ListPublicationAsync(batchId, true, default);
                 Assert.Single(entries, item => item.Path == Member && !item.IsDir);
-                Assert.Single(entries, item => item.Path == BatchCompletion.Name && !item.IsDir);
             }
             Assert.True(File.Exists(filename));
         }
@@ -552,6 +553,10 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
         return result;
     }
 
+    private static bool IsInterruptedPath(string path, string? member) => member == BatchCompletion.Name
+        ? path.EndsWith(".txt", StringComparison.Ordinal) && !path.Contains('/')
+        : path.EndsWith("/" + member, StringComparison.Ordinal);
+
     private sealed class WriteObserver(string scope, string? interruptedFile = null, bool applyWrite = true,
         CancellationTokenSource? interrupt = null, bool observeDownloads = false)
         : DelegatingHandler(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
@@ -573,7 +578,7 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
 
             var path = payload.RootElement.GetProperty("dstRemote").GetString()!;
             Writes.Add(path);
-            if (interrupt is null || !path.EndsWith("/" + interruptedFile, StringComparison.Ordinal))
+            if (interrupt is null || !IsInterruptedPath(path, interruptedFile))
                 return await base.SendAsync(request, token);
 
             if (applyWrite)

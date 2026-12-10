@@ -85,6 +85,7 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
         var uploadState = fixture.CreateSubdirectory("upload-state").FullName;
         var receiveState = fixture.CreateSubdirectory("receive-state").FullName;
         var created = false;
+        var folderIds = new Dictionary<string, string?>();
 
         try
         {
@@ -108,6 +109,13 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                     driveFolder: "{scope}/{task}"
                     waitMinutes: {(staggered ? 1 : 0)}
                 """)), token);
+            await CallAsync("operations/mkdir", container, token);
+            created = true;
+            foreach (var task in tasks)
+                await CallAsync("operations/mkdir", $"{container}/{task}", token);
+            var folders = await remote.ListPublicationAsync("", false, token);
+            foreach (var task in tasks)
+                folderIds.Add(task, Assert.Single(folders, item => item.IsDir && item.Path == task).ID);
             await File.WriteAllTextAsync(receiveYaml, $"""
                 rcEndpoint: {endpoint.AbsoluteUri}
                 stateDirectory: receive-state
@@ -118,12 +126,8 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                   - taskId: {task}
                     destinationRoot: in-{task}
                     driveFolder: "{scope}/{task}"
+                    baseFolderId: "{folderIds[task]}"
                 """)), token);
-
-            await CallAsync("operations/mkdir", container, token);
-            created = true;
-            foreach (var task in tasks)
-                await CallAsync("operations/mkdir", $"{container}/{task}", token);
             var timing = Stopwatch.StartNew();
             await VerifyUploadRoundAsync(expected: staggered ? firstWaveSize : filesPerTask, secondWave: staggered);
             output.WriteLine($"Two-task upload elapsed milliseconds: {timing.ElapsedMilliseconds}");
@@ -332,7 +336,7 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 File.WriteAllText(tokenPath, "invalid-fixture-token");
                 using var relay = new RcloneDownloadRelay(endpoint, user, password, $"{scope}/{task}",
                     Path.Combine(fixture.FullName, $"in-{task}"), trash: cleanup);
-                var cycle = new DownloadCleanupCycle(state.Store, relay);
+                var cycle = new DownloadCleanupCycle(state.Store, relay, folderIds[task]);
                 var landing = Assert.Single(state.Store.LandingsAwaitingCleanup(task));
                 var cleanupKey = landing.Key with { Operation = WorkOperation.Cleanup };
                 var rejected = cycle.RunAsync(task, finalize: true, token).GetAwaiter().GetResult();
@@ -342,7 +346,8 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 Assert.Null(state.Store.Find(cleanupKey));
                 var remoteFiles = relay.ListPublicationAsync(landing.Key.BatchId, true, token).GetAwaiter().GetResult();
                 Assert.Contains(remoteFiles, file => !file.IsDir && file.Path == landing.Key.RelativePath);
-                Assert.NotNull(BatchCompletion.FindMarker(remoteFiles));
+                Assert.Contains(relay.ListPublicationAsync("", false, token).GetAwaiter().GetResult(),
+                    file => !file.IsDir && file.Path == landing.Key.BatchId + ".txt");
 
                 File.WriteAllText(replacementPath, validCredential);
                 File.Move(replacementPath, tokenPath, overwrite: true);

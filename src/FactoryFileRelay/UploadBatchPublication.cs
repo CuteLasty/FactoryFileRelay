@@ -59,7 +59,7 @@ internal sealed class UploadBatchPublication(WorkStore store, IUploadTransferRel
             }
         }
 
-        var observed = await journal.RecoverAsync(task.TaskId, batchId, token);
+        var observed = await journal.RecoverAsync(task.TaskId, batchId, token, requireBaseFolder: baseFolderMarker);
         if (observed != PublicationObservation.Published)
             return new BatchPublicationResult(BatchPublicationStatus.NeedsReview);
 

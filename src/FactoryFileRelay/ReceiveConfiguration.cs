@@ -51,9 +51,9 @@ internal sealed class ReceiveConfiguration
             if (remote.Any(root => ScanConfiguration.Overlaps(root, task.DriveFolder, '/', StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("Receive Drive folders must be disjoint.");
             remote.Add(task.DriveFolder);
-            if (task.BaseFolderId is { } baseFolderId && (!task.BaseFolderManifest || !DriveConditionalTrash.IsDriveId(baseFolderId)) ||
-                config.CleanupAfterReceive && task.BaseFolderManifest && task.BaseFolderId is null)
-                throw new InvalidDataException("Invalid Base Folder ID for the selected manifest and cleanup mode.");
+            if (task.BaseFolderId is { } baseFolderId && !DriveConditionalTrash.IsDriveId(baseFolderId) ||
+                config.CleanupAfterReceive && task.BaseFolderId is null)
+                throw new InvalidDataException("A valid Base Folder ID is required for cleanup.");
             _ = task.CollisionPolicy;
         }
         return config;
@@ -75,7 +75,6 @@ internal sealed class ReceiveTask
     public string DestinationRoot { get; set; } = "";
     public string DriveFolder { get; set; } = "";
     public string Collision { get; set; } = "rename";
-    public bool BaseFolderManifest { get; set; }
     public string? BaseFolderId { get; set; }
 
     internal DownloadCollisionPolicy CollisionPolicy => Collision switch
