@@ -76,6 +76,8 @@ dotnet run --project src/FactoryFileRelay -- upload-stage-once http://127.0.0.1:
 
 要在同一輪完成發布，可用 `upload-once`。它會在所有成員驗證通過後，於原批次目錄根目錄寫入 `done.txt`。此檔是包含批次 ID、相對路徑、大小及 SHA-256 的 JSON 清單。接收端驗證清單與遠端成員一致後才下載資料檔。
 
+要使用新版協定，請在配對的上傳與接收 YAML 任務各設 `baseFolderManifest: true`。新版在產品 Drive 資料夾第一層發布 `<timestamp>.txt`，接收端據此尋找同名批次目錄。若要啟用自動清理或執行 `download-cleanup`，接收任務另須設定 `baseFolderId` 為產品 Drive 資料夾的物件 ID。切換前請先完成原協定待處理的批次，再為配對任務切換協定。
+
 ```powershell
 dotnet run --project src/FactoryFileRelay -- upload-once http://127.0.0.1:5572/ path/to/scan.yaml path/to/state product-a
 ```

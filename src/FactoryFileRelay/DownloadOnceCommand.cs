@@ -70,12 +70,13 @@ internal static class DownloadOnceCommand
                     var store = connection is null ? state.Store : new WorkStore(connection);
                     using var relay = new RcloneDownloadRelay(endpoint, user, password, task.DriveFolder, task.DestinationRoot,
                         trash: trash);
-                    var received = await new DownloadCycle(store, relay, config.DiscoveryRetry, watchClock)
+                    var received = await new DownloadCycle(store, relay, config.DiscoveryRetry, watchClock, task.BaseFolderManifest)
                         .RunAsync(task.TaskId, task.CollisionPolicy, taskToken);
                     if (trash is null || received.DiscoveryFailure is not null)
                         return received;
-                    var cleaned = await new DownloadCleanupCycle(store, relay).RunAsync(task.TaskId, finalize: true, taskToken);
-                    return received with { Cleanup = cleaned, AwaitingCleanup = DownloadCycle.PendingCleanup(store, task.TaskId, relay.Scope) };
+                    var cleaned = await new DownloadCleanupCycle(store, relay, task.BaseFolderId).RunAsync(task.TaskId, finalize: true, taskToken);
+                    return received with { Cleanup = cleaned,
+                        AwaitingCleanup = DownloadCycle.PendingCleanup(store, task.TaskId, relay.Scope, task.BaseFolderManifest) };
                 }, roundToken, log, watchClock);
 
                 if (watchClock is null)

@@ -6,7 +6,7 @@ internal sealed record DownloadCleanupResult(int Completed, int NeedsReview, int
     public bool Incomplete => NeedsReview != 0 || FinalizationNeedsReview != 0 || FinalizationFailure is not null;
 }
 
-internal sealed class DownloadCleanupCycle(WorkStore store, ICompletionCleanupRelay relay)
+internal sealed class DownloadCleanupCycle(WorkStore store, ICompletionCleanupRelay relay, string? baseFolderId = null)
 {
     public async Task<DownloadCleanupResult> RunAsync(string taskId, bool finalize, CancellationToken token)
     {
@@ -18,7 +18,7 @@ internal sealed class DownloadCleanupCycle(WorkStore store, ICompletionCleanupRe
         {
             token.ThrowIfCancellationRequested();
             var target = DownloadRelayCleanup.ReadTarget(landing);
-            if (target.Scope != relay.Scope)
+            if (target.Scope != relay.Scope || (target.BaseFolderMarker is not null) != (baseFolderId is not null))
                 continue;
             if (!target.CompletionMarker)
             {
@@ -43,7 +43,7 @@ internal sealed class DownloadCleanupCycle(WorkStore store, ICompletionCleanupRe
 
         try
         {
-            var finalized = await new DownloadCompletionCleanup(store, relay).RunAsync(taskId, token);
+            var finalized = await new DownloadCompletionCleanup(store, relay, baseFolderId).RunAsync(taskId, token);
             return new(completed, needsReview, legacy, finalized.Completed, finalized.NeedsReview);
         }
         catch (RcException ex)

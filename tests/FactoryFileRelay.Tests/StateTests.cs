@@ -1702,6 +1702,32 @@ public sealed class StateTests : IDisposable
     private static (int, int) FinalizeBaseFolder(WorkStore store, BaseMarkerRelay relay, string task, string parent) =>
         new DownloadCompletionCleanup(store, relay, parent).RunAsync(task, default).GetAwaiter().GetResult();
 
+    [Fact]
+    public void BaseFolderYaml_EnablesPublicationAndRequiresFolderIdentityForAutomaticCleanup()
+    {
+        var receive = WriteReceiveYaml("receive-b", "incoming-b", "drive:relay/b", "rename");
+        var content = File.ReadAllText(receive);
+        File.WriteAllText(receive, content + "\n    baseFolderManifest: true\n");
+        Assert.True(ReceiveConfiguration.Load(receive).Tasks[1].BaseFolderManifest);
+        File.WriteAllText(receive, "cleanupAfterReceive: true\n" + File.ReadAllText(receive));
+        Assert.Throws<InvalidDataException>(() => ReceiveConfiguration.Load(receive));
+        File.AppendAllText(receive, "    baseFolderId: base-id\n");
+        Assert.Equal("base-id", ReceiveConfiguration.Load(receive).Tasks[1].BaseFolderId);
+
+        var source = directory.CreateSubdirectory("base-cycle");
+        File.WriteAllText(Path.Combine(source.FullName, "photo.jpg"), "synthetic");
+        var relay = new BaseMarkerRelay(source.FullName);
+        var task = new ScanTask { TaskId = "upload", SourceRoot = source.FullName, DriveFolder = relay.Scope, BaseFolderManifest = true };
+        using var state = StateSession.TryOpen(directory.FullName)!;
+        var clock = new BatchClock();
+        var plan = new UploadBatchPlanner(state.Store, clock).Plan(task)!;
+        relay.MarkerName = plan.BatchId + ".txt";
+        Assert.Equal(BatchPublicationStatus.NeedsReview, Assert.Single(RunUploadCycle(state.Store, relay, clock, task).Batches)
+            .Publication!.Status);
+        Assert.Equal(1, RunUploadCycle(state.Store, relay, clock, task).PublishedFiles);
+        Assert.Equal(1, relay.Writes);
+    }
+
     private sealed class BaseMarkerRelay(string root) : UploadRelay(root, "success"), IBaseFolderCompletionWriter,
         ICompletionCleanupRelay, IBaseFolderCleanupRelay, IDownloadCleanupRelay
     {

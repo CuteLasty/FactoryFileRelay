@@ -121,6 +121,7 @@ internal sealed class ScanTask
     public string DriveFolder { get; set; } = "";
     public int WaitMinutes { get; set; } = 5;
     public bool DeleteSourceAfterPublish { get; set; }
+    public bool BaseFolderManifest { get; set; }
     public List<string>? Include { get; set; }
     public List<string>? Exclude { get; set; }
 

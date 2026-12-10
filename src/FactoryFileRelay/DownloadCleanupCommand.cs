@@ -19,6 +19,8 @@ internal static class DownloadCleanupCommand
             var config = ReceiveConfiguration.Load(args[1]);
             var task = config.Tasks.Find(item => item.TaskId.Equals(args[2], StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidDataException("Receive task is not configured.");
+            if (task.BaseFolderManifest && task.BaseFolderId is null)
+                throw new InvalidDataException("Base Folder cleanup requires a configured Drive folder ID.");
             var accessToken = DriveAccessTokenSource.FromEnvironment();
 
             using var state = StateSession.TryOpen(config.StateDirectory, createIfMissing: false);
@@ -34,7 +36,7 @@ internal static class DownloadCleanupCommand
                 Environment.GetEnvironmentVariable("FFR_RC_USER") ?? "", Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "",
                 task.DriveFolder, task.DestinationRoot, trash: trash);
 
-            var result = new DownloadCleanupCycle(state.Store, relay).RunAsync(task.TaskId, args.Length == 4, CancellationToken.None)
+            var result = new DownloadCleanupCycle(state.Store, relay, task.BaseFolderId).RunAsync(task.TaskId, args.Length == 4, CancellationToken.None)
                 .GetAwaiter().GetResult();
             output.WriteLine(JsonSerializer.Serialize(new
             {

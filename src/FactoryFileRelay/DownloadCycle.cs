@@ -16,7 +16,7 @@ internal sealed record DownloadCycleResult(IReadOnlyList<DownloadCycleFile> File
 }
 
 internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay,
-    DiscoveryRetryPolicy? discoveryRetry = null, TimeProvider? clock = null)
+    DiscoveryRetryPolicy? discoveryRetry = null, TimeProvider? clock = null, bool baseFolderManifest = false)
 {
     public async Task<DownloadCycleResult> RunAsync(string taskId, DownloadCollisionPolicy collision, CancellationToken token)
     {
@@ -36,12 +36,14 @@ internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay
             var cleanup = new DownloadRelayCleanup(store, relay);
             foreach (var finalized in store.LandingsAwaitingCleanup(taskId, onlyStarted: true))
             {
-                if (DownloadRelayCleanup.ReadTarget(finalized).Scope == relay.Scope &&
+                var target = DownloadRelayCleanup.ReadTarget(finalized);
+                if (target.Scope == relay.Scope && (target.BaseFolderMarker is not null) == baseFolderManifest &&
                     await cleanup.ReconcileAsync(taskId, finalized.Key.BatchId, finalized.Key.RelativePath, token)
                         == RelayCleanupStatus.Completed)
                     reconciled++;
             }
-            batches = await new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, taskId)).DiscoverAsync(token);
+            var planner = new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, taskId));
+            batches = baseFolderManifest ? await planner.DiscoverBaseFolderAsync(token) : await planner.DiscoverAsync(token);
         }
         catch (RcException ex)
         {
@@ -88,13 +90,14 @@ internal sealed class DownloadCycle(WorkStore store, IDownloadStagingRelay relay
         return new(files, PendingCleanup(taskId))
         {
             ReconciledCleanup = reconciled,
-            BatchesReadyForCleanup = batches.Count(batch => batch.MarkerReadyForCleanup is not null),
+            BatchesReadyForCleanup = batches.Count(batch => batch.MarkerReadyForCleanup is not null ||
+                batch.BaseFolderMarker is not null && batch.Files.Count == 0),
         };
     }
 
-    private RelayCleanupTarget[] PendingCleanup(string taskId) => PendingCleanup(store, taskId, relay.Scope);
+    private RelayCleanupTarget[] PendingCleanup(string taskId) => PendingCleanup(store, taskId, relay.Scope, baseFolderManifest);
 
-    internal static RelayCleanupTarget[] PendingCleanup(WorkStore store, string taskId, string scope) =>
+    internal static RelayCleanupTarget[] PendingCleanup(WorkStore store, string taskId, string scope, bool baseFolderManifest = false) =>
         store.LandingsAwaitingCleanup(taskId).Select(DownloadRelayCleanup.ReadTarget)
-            .Where(target => target.Scope == scope).ToArray();
+            .Where(target => target.Scope == scope && (target.BaseFolderMarker is not null) == baseFolderManifest).ToArray();
 }
