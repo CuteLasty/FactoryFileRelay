@@ -54,9 +54,9 @@ internal sealed class ReceiveManifestJournal(WorkStore store, IDownloadStagingRe
             throw new InvalidOperationException("Receive manifest intent already exists.");
     }
 
-    public bool HasIdentity(string batchId, string directoryId, string markerId, byte[] data) =>
+    public bool HasIdentity(string batchId, string directoryId, string markerId, byte[] data, bool baseFolder = false) =>
         store.Find(Key(batchId)) is { } saved &&
-        JsonSerializer.Deserialize<Identity>(saved.Intent) == Identify(directoryId, markerId, data);
+        JsonSerializer.Deserialize<Identity>(saved.Intent) == Identify(directoryId, markerId, data, baseFolder);
 
     public bool HasIdentity(CompletionCleanupIntent intent) =>
         store.Find(Key(intent.BatchId)) is { } saved &&

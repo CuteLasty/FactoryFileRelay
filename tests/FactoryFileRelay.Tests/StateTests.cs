@@ -1629,9 +1629,10 @@ public sealed class StateTests : IDisposable
             Assert.Single(plan.Files).ObjectId, landing.RelativePath, true, plan.BaseFolderMarker);
         Assert.True(store.TryRecordLandingSkip(landing, JsonSerializer.Serialize(skipped)));
         var cleanup = landing with { Operation = WorkOperation.Cleanup };
-        var target = DownloadRelayCleanup.ReadTarget(store.Find(landing)!);
-        Assert.True(store.TryBegin(cleanup, JsonSerializer.Serialize(target)));
-        Assert.True(store.TrySaveResult(cleanup, WorkStatus.Completed));
+        relay.HideMembers = false;
+        Assert.Equal(RelayCleanupStatus.Completed, CleanBaseMember(store, relay, landing));
+        Assert.Equal(WorkStatus.Completed, store.Find(cleanup)!.Status);
+        Assert.Equal(1, relay.MemberDeletes);
         Assert.Empty(Assert.Single(DiscoverBaseFolder(store, relay, task)).Files);
         relay.HideMembers = false;
         Assert.Empty(DiscoverBaseFolder(store, relay, task));
@@ -1660,7 +1661,12 @@ public sealed class StateTests : IDisposable
         new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, task))
             .DiscoverBaseFolderAsync(default).GetAwaiter().GetResult();
 
-    private sealed class BaseMarkerRelay(string root) : UploadRelay(root, "success"), IBaseFolderCompletionWriter, IDownloadStagingRelay
+    private static RelayCleanupStatus CleanBaseMember(WorkStore store, BaseMarkerRelay relay, WorkKey landing) =>
+        new DownloadRelayCleanup(store, relay).CleanAsync(landing.TaskId, landing.BatchId, landing.RelativePath, default)
+            .GetAwaiter().GetResult();
+
+    private sealed class BaseMarkerRelay(string root) : UploadRelay(root, "success"), IBaseFolderCompletionWriter,
+        IDownloadStagingRelay, IDownloadCleanupRelay
     {
         private byte[]? marker;
         private string markerId = "marker-id";
@@ -1673,6 +1679,15 @@ public sealed class StateTests : IDisposable
         public bool IncludeLegacyRoots { get; set; }
         public List<string> ListedPaths { get; } = [];
         public string LocalRoot => SourceRoot;
+        public int MemberDeletes { get; private set; }
+
+        public Task DeleteFileAsync(RelayCleanupTarget target, CancellationToken token)
+        {
+            Assert.NotNull(target.BaseFolderMarker);
+            MemberDeletes++;
+            HideMembers = true;
+            return Task.CompletedTask;
+        }
 
         public Task WriteBaseCompletionAsync(string batch, byte[] contents, CancellationToken token)
         {

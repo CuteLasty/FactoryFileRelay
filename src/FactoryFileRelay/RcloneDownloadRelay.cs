@@ -65,7 +65,9 @@ internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IDownloadClea
                 parentId = id;
             }
 
-            if (!DownloadRelayCleanup.IsSameBatch(await ListPublicationAsync("", false, token), target, target.BatchId))
+            var roots = await ListPublicationAsync("", false, token);
+            if (!DownloadRelayCleanup.IsSameBatch(roots, target, target.BatchId) ||
+                (target.BaseFolderMarker is not null && DownloadRelayCleanup.FindBaseMarker(roots, target) is null))
                 throw new CleanupWriteRejectedException();
         }
         catch (RcException)
