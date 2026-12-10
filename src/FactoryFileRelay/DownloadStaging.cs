@@ -14,7 +14,7 @@ internal enum DownloadStagingStatus { Verified, UnverifiableSource, RemoteChange
 internal sealed record DownloadStagingResult(DownloadStagingStatus Status, string? TemporaryPath = null);
 internal sealed record LandingIntent(string Scope, string LocalRoot, string DirectoryId, string ObjectId,
     string RequestedPath, string TemporaryName, FileFingerprint Fingerprint, string? TemporaryRelativePath = null,
-    bool CompletionMarker = false)
+    bool CompletionMarker = false, CompletionCleanupMarker? BaseFolderMarker = null)
 {
     public string TemporaryLocation => TemporaryRelativePath ?? TemporaryName;
 }
@@ -42,7 +42,7 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
             return new(DownloadStagingStatus.AlreadyFinalized);
         var temporaryName = $".ffr-{Guid.NewGuid():N}.tmp";
         var fresh = new LandingIntent(relay.Scope, root, batch.DirectoryId, candidate.ObjectId, candidate.RelativePath,
-            temporaryName, fingerprint, SiblingPath(candidate.RelativePath, temporaryName), batch.CompletionMarker);
+            temporaryName, fingerprint, SiblingPath(candidate.RelativePath, temporaryName), batch.CompletionMarker, batch.BaseFolderMarker);
         var intent = fresh;
         if (existing is not null)
         {
@@ -62,7 +62,7 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
 
         var planner = new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, taskId));
         if (!await planner.VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token,
-                completionMarker: batch.CompletionMarker))
+                completionMarker: batch.CompletionMarker, baseFolderMarker: batch.BaseFolderMarker))
             return new(DownloadStagingStatus.RemoteChanged);
         VerifyLocalRoot(root);
         var copy = existing is null;
@@ -111,7 +111,7 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
         if (actual.Size != fingerprint.Size || !string.Equals(actual.Sha256, fingerprint.Sha256, StringComparison.OrdinalIgnoreCase))
             return new(DownloadStagingStatus.IntegrityFailed);
         if (!await planner.VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token,
-                completionMarker: batch.CompletionMarker))
+                completionMarker: batch.CompletionMarker, baseFolderMarker: batch.BaseFolderMarker))
             return new(DownloadStagingStatus.RemoteChanged);
         return new(DownloadStagingStatus.Verified, temporaryPath);
     }

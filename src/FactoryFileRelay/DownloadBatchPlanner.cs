@@ -43,7 +43,8 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay, ReceiveManifestJou
         return plans;
     }
 
-    public async Task<IReadOnlyList<DownloadBatchPlan>> DiscoverBaseFolderAsync(CancellationToken token)
+    public async Task<IReadOnlyList<DownloadBatchPlan>> DiscoverBaseFolderAsync(CancellationToken token,
+        DownloadBatchPlan? expected = null)
     {
         if (relay is not IBaseFolderCompletionReader reader)
             throw new InvalidOperationException("The relay cannot read Base Folder completion markers.");
@@ -56,7 +57,9 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay, ReceiveManifestJou
             token.ThrowIfCancellationRequested();
             var batch = marker.Path[..^4];
             var directory = roots.FirstOrDefault(item => item.IsDir && item.Path == batch);
-            if (directory is null || !IsSameBaseMarker(roots, marker))
+            if (directory is null || !IsSameBaseMarker(roots, marker) ||
+                (expected is not null && (expected.BatchId != batch || expected.DirectoryId != directory.ID ||
+                    expected.BaseFolderMarker?.ObjectId != marker.ID)))
                 continue;
             try
             {
@@ -65,15 +68,22 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay, ReceiveManifestJou
                 var manifest = BatchCompletion.Decode(data, batch, directory.ID!);
                 if (marker.Size != data.Length)
                     continue;
+                var identity = new CompletionCleanupMarker(marker.ID!, Convert.ToHexString(SHA256.HashData(data)));
+                if (expected is not null && expected.BaseFolderMarker != identity)
+                    continue;
                 var entries = await relay.ListPublicationAsync(batch, true, token);
                 if (entries.Any(entry => entry.ID == marker.ID || BatchCompletion.IsReservedPath(entry.Path)) ||
-                    !BatchCompletion.Matches(manifest.Members, entries))
+                    !(journal?.Matches(batch, directory.ID!, marker.ID!, data, manifest, entries, baseFolder: true)
+                        ?? BatchCompletion.Matches(manifest.Members, entries)))
                     continue;
                 var current = await relay.ListPublicationAsync("", false, token);
                 VerifyIdentity(current, directory, batch + "_done");
                 if (IsSameBaseMarker(current, marker))
-                    plans.Add(new(batch, directory.ID!, BuildCandidates(entries), CompletionMarker: true,
-                        BaseFolderMarker: new(marker.ID!, Convert.ToHexString(SHA256.HashData(data)))));
+                {
+                    var candidates = BuildCandidates(entries);
+                    journal?.Remember(batch, directory.ID!, marker.ID!, data, baseFolder: true);
+                    plans.Add(new(batch, directory.ID!, candidates, CompletionMarker: true, BaseFolderMarker: identity));
+                }
             }
             catch (InvalidDataException)
             {
@@ -94,8 +104,17 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay, ReceiveManifestJou
         found.Path == marker.Path && found.ID == marker.ID && found.Size == marker.Size;
 
     public async Task<bool> VerifyCandidateAsync(string batchId, string directoryId, DownloadCandidate candidate,
-        CancellationToken token, bool requireFingerprint = true, bool completionMarker = false)
+        CancellationToken token, bool requireFingerprint = true, bool completionMarker = false,
+        CompletionCleanupMarker? baseFolderMarker = null)
     {
+        if (baseFolderMarker is not null)
+        {
+            var expected = new DownloadBatchPlan(batchId, directoryId, [], true, BaseFolderMarker: baseFolderMarker);
+            var plans = await DiscoverBaseFolderAsync(token, expected);
+            return plans.SelectMany(plan => plan.Files).Any(file =>
+                file.RelativePath == candidate.RelativePath && file.ObjectId == candidate.ObjectId &&
+                (!requireFingerprint || file.Fingerprint == candidate.Fingerprint));
+        }
         if (completionMarker)
         {
             if (relay is not IBatchCompletionReader reader || !BatchCompletion.IsBatchId(batchId))

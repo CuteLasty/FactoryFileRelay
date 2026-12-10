@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace FactoryFileRelay;
 
 internal sealed record RelayCleanupTarget(string Scope, string BatchId, string DirectoryId, string RelativePath, string ObjectId,
-    bool CompletionMarker = false);
+    bool CompletionMarker = false, CompletionCleanupMarker? BaseFolderMarker = null);
 
 internal interface IDownloadCleanupRelay : IRelayFiles
 {
@@ -40,6 +40,8 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IRelayFiles relay)
             return RelayCleanupStatus.AwaitingLanding;
 
         var target = ReadTarget(landing);
+        if (target.BaseFolderMarker is not null)
+            return RelayCleanupStatus.NeedsReview;
         var scope = writer?.Scope ?? (relay as IDownloadStagingRelay)?.Scope;
         if (string.IsNullOrWhiteSpace(target.Scope) || target.Scope != scope ||
             string.IsNullOrWhiteSpace(target.DirectoryId) || string.IsNullOrWhiteSpace(target.ObjectId) ||
@@ -150,10 +152,12 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IRelayFiles relay)
     {
         if (landing.Status == WorkStatus.Skipped &&
             JsonSerializer.Deserialize<LandingSkipIntent>(landing.Intent) is { } skipped)
-            return new(skipped.Scope, landing.Key.BatchId, skipped.DirectoryId, skipped.RelativePath, skipped.ObjectId, skipped.CompletionMarker);
+            return new(skipped.Scope, landing.Key.BatchId, skipped.DirectoryId, skipped.RelativePath, skipped.ObjectId,
+                skipped.CompletionMarker, skipped.BaseFolderMarker);
         if (landing.Status == WorkStatus.Completed &&
             JsonSerializer.Deserialize<LandingIntent>(landing.Intent) is { } delivered)
-            return new(delivered.Scope, landing.Key.BatchId, delivered.DirectoryId, delivered.RequestedPath, delivered.ObjectId, delivered.CompletionMarker);
+            return new(delivered.Scope, landing.Key.BatchId, delivered.DirectoryId, delivered.RequestedPath, delivered.ObjectId,
+                delivered.CompletionMarker, delivered.BaseFolderMarker);
         throw new InvalidDataException("Saved landing result lacks a cleanup target.");
     }
 

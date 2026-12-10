@@ -1605,7 +1605,62 @@ public sealed class StateTests : IDisposable
         Assert.All(relay.ListedPaths, path => Assert.True(path == "" || path == batch));
     }
 
-    private sealed class BaseMarkerRelay(string root) : UploadRelay(root, "success"), IBaseFolderCompletionWriter
+    [Fact]
+    public void BaseFolderReceiveIdentity_SurvivesRestartAndRejectsReplacedMarker()
+    {
+        const string batch = "20261210120000";
+        const string task = "receive";
+        var root = directory.CreateSubdirectory("base-journal");
+        var payload = "synthetic"u8.ToArray();
+        File.WriteAllBytes(Path.Combine(root.FullName, "photo.jpg"), payload);
+        var relay = new BaseMarkerRelay(root.FullName) { MarkerName = batch + ".txt" };
+        SeedBaseFolder(relay, batch, payload);
+        DownloadBatchPlan plan;
+        using (var state = StateSession.TryOpen(directory.FullName)!)
+            plan = Assert.Single(DiscoverBaseFolder(state.Store, relay, task));
+
+        using var restarted = StateSession.TryOpen(directory.FullName)!;
+        Assert.Equal(plan.BaseFolderMarker, Assert.Single(DiscoverBaseFolder(restarted.Store, relay, task)).BaseFolderMarker);
+        relay.HideMembers = true;
+        Assert.Empty(DiscoverBaseFolder(restarted.Store, relay, task));
+        var store = restarted.Store;
+        var landing = new WorkKey(WorkOperation.Landing, task, batch, "photo.jpg");
+        var skipped = new LandingSkipIntent(relay.Scope, relay.LocalRoot, plan.DirectoryId,
+            Assert.Single(plan.Files).ObjectId, landing.RelativePath, true, plan.BaseFolderMarker);
+        Assert.True(store.TryRecordLandingSkip(landing, JsonSerializer.Serialize(skipped)));
+        var cleanup = landing with { Operation = WorkOperation.Cleanup };
+        var target = DownloadRelayCleanup.ReadTarget(store.Find(landing)!);
+        Assert.True(store.TryBegin(cleanup, JsonSerializer.Serialize(target)));
+        Assert.True(store.TrySaveResult(cleanup, WorkStatus.Completed));
+        Assert.Empty(Assert.Single(DiscoverBaseFolder(store, relay, task)).Files);
+        relay.HideMembers = false;
+        Assert.Empty(DiscoverBaseFolder(store, relay, task));
+        relay.HideMembers = true;
+        relay.ReplaceDuringRead = true;
+        Assert.Empty(DiscoverBaseFolder(restarted.Store, relay, task));
+        relay.ReplaceDuringRead = false;
+        Assert.Empty(DiscoverBaseFolder(restarted.Store, relay, task));
+    }
+
+    private static void SeedBaseFolder(BaseMarkerRelay relay, string batch, byte[] payload)
+    {
+        relay.CopyAsync("photo.jpg", batch + "/photo.jpg", true, default).GetAwaiter().GetResult();
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload));
+        var manifest = BatchCompletion.Encode(batch, "batch-id", [new("photo.jpg", payload.Length, hash)]);
+        try
+        {
+            relay.WriteBaseCompletionAsync(batch, manifest, default).GetAwaiter().GetResult();
+        }
+        catch (RcException ex) when (ex.Failure == RcFailure.OutcomeUnknown)
+        {
+        }
+    }
+
+    private static IReadOnlyList<DownloadBatchPlan> DiscoverBaseFolder(WorkStore store, BaseMarkerRelay relay, string task) =>
+        new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, task))
+            .DiscoverBaseFolderAsync(default).GetAwaiter().GetResult();
+
+    private sealed class BaseMarkerRelay(string root) : UploadRelay(root, "success"), IBaseFolderCompletionWriter, IDownloadStagingRelay
     {
         private byte[]? marker;
         private string markerId = "marker-id";
@@ -1617,6 +1672,7 @@ public sealed class StateTests : IDisposable
         public bool HideMembers { get; set; }
         public bool IncludeLegacyRoots { get; set; }
         public List<string> ListedPaths { get; } = [];
+        public string LocalRoot => SourceRoot;
 
         public Task WriteBaseCompletionAsync(string batch, byte[] contents, CancellationToken token)
         {

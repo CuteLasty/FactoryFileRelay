@@ -7,7 +7,7 @@ internal enum DownloadLandingStatus { Delivered, Skipped, StagingBlocked, NeedsR
 internal sealed record DownloadLandingResult(DownloadLandingStatus Status, string? FinalRelativePath = null,
     DownloadStagingStatus? StagingStatus = null);
 internal sealed record LandingSkipIntent(string Scope, string LocalRoot, string DirectoryId, string ObjectId, string RelativePath,
-    bool CompletionMarker = false);
+    bool CompletionMarker = false, CompletionCleanupMarker? BaseFolderMarker = null);
 
 internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay relay)
 {
@@ -31,7 +31,7 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
                 store.Find(key with { Operation = WorkOperation.Cleanup }) is not null))
             return new(DownloadLandingStatus.NeedsReview);
         var skipIntent = new LandingSkipIntent(relay.Scope, root, batch.DirectoryId, candidate.ObjectId, candidate.RelativePath,
-            batch.CompletionMarker);
+            batch.CompletionMarker, batch.BaseFolderMarker);
         if (existing?.Status == WorkStatus.Skipped)
         {
             if (JsonSerializer.Deserialize<LandingSkipIntent>(existing.Intent) != skipIntent)
@@ -61,7 +61,7 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
         if (!batch.Files.Contains(candidate) || intent.Scope != relay.Scope || intent.LocalRoot != root ||
             intent.RequestedPath != candidate.RelativePath || intent.DirectoryId != batch.DirectoryId ||
             intent.ObjectId != candidate.ObjectId || intent.Fingerprint != candidate.Fingerprint ||
-            intent.CompletionMarker != batch.CompletionMarker)
+            intent.CompletionMarker != batch.CompletionMarker || intent.BaseFolderMarker != batch.BaseFolderMarker)
             throw new InvalidOperationException("Landing intent no longer matches the download candidate.");
         DownloadStaging.ValidateTemporaryLocation(intent);
         if (DownloadStaging.SiblingPath(intent.RequestedPath, intent.TemporaryName) != intent.TemporaryLocation)
@@ -92,7 +92,7 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
             if (rename is not null &&
                 !await new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, taskId))
                     .VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token,
-                    completionMarker: batch.CompletionMarker))
+                    completionMarker: batch.CompletionMarker, baseFolderMarker: batch.BaseFolderMarker))
                 return new(DownloadLandingStatus.NeedsReview);
             token.ThrowIfCancellationRequested();
             if (rename is null && !store.TryBegin(renameKey, final))
@@ -123,7 +123,8 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
             return new(DownloadLandingStatus.NeedsReview);
         if (!await new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, key.TaskId))
             .VerifyCandidateAsync(batch.BatchId, batch.DirectoryId,
-                candidate, token, requireFingerprint: false, completionMarker: batch.CompletionMarker) || !IsOrdinaryDestination(destination))
+                candidate, token, requireFingerprint: false, completionMarker: batch.CompletionMarker,
+                baseFolderMarker: batch.BaseFolderMarker) || !IsOrdinaryDestination(destination))
             return new(DownloadLandingStatus.NeedsReview);
 
         token.ThrowIfCancellationRequested();
