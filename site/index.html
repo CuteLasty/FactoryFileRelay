@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="FactoryFileRelay 使用 Google Drive 作為工廠與接收端之間的檔案中繼區。">
+  <meta name="description" content="FactoryFileRelay 是供工廠與接收端作業人員使用的 Windows 檔案轉送工具，透過指定的 Google Drive 資料夾轉送既有檔案。">
   <meta name="google-site-verification" content="Bcv92ValBhsM2wHougr6Y5x0lf6IcEg91UmH7tdqHIM" />
-  <title>FactoryFileRelay｜工廠檔案轉送</title>
+  <title>FactoryFileRelay｜工廠檔案轉送工具</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -14,8 +14,9 @@
     <nav aria-label="網站導覽"><a href="privacy.html">隱私權政策</a></nav>
   </header>
   <main>
-    <h1>透過 Google Drive<br>轉送工廠檔案</h1>
-    <p class="intro">FactoryFileRelay 是部署在工廠與接收端的 Windows 檔案轉送工具。它透過 Google Drive 中繼指定目錄中的檔案，並在接收端驗證檔案完整性。</p>
+    <h1>FactoryFileRelay<br>工廠檔案轉送工具</h1>
+    <p class="intro">FactoryFileRelay 是供工廠與接收端作業人員使用的 Windows 工具。它把來源目錄中符合設定條件的既有檔案上傳至指定的 Google Drive 中繼資料夾，再由接收端下載至指定目錄並驗證檔案完整性。</p>
+    <p>FactoryFileRelay 不使用生成式 AI，也不會使用 Google API 生成、修改或合成影像。</p>
     <ol class="steps" aria-label="檔案轉送流程">
       <li><strong>工廠端</strong>掃描指定來源，上傳符合設定條件的檔案。</li>
       <li><strong>Google Drive</strong>在操作人員設定的資料夾中保存檔案及批次清單。</li>
@@ -23,7 +24,7 @@
     </ol>
     <section>
       <h2>Google Drive 授權用途</h2>
-      <p>部署人員設定 rclone 與 Drive 授權。程式使用授權來列出、上傳、下載及驗證轉送檔案，並在啟用清理時更新 Drive 物件的垃圾桶狀態。公開網站僅提供說明。</p>
+      <p>部署人員設定 rclone 與 Google Drive 授權。轉送流程使用 Drive API 列出、上傳與下載檔案，並讀取檔案大小及雜湊以核對完整性。啟用接收後清理時，程式會依交付結果將符合清理條件的中繼檔移入 Google Drive 垃圾桶。本站提供應用程式說明與隱私權政策。</p>
       <p><a href="privacy.html">閱讀隱私權政策</a> · <a href="https://github.com/CuteLasty/FactoryFileRelay">專案儲存庫</a></p>
     </section>
   </main>
