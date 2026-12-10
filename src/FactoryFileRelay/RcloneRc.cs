@@ -168,6 +168,12 @@ internal sealed class RcloneRc : IRelayFiles, IDisposable
             destination[(separator + 1)..] != source)
             throw new ArgumentException("RC upload requires a numeric original batch and the unchanged member path.");
 
+        await UploadLocalFileAsync(source, destination, localDirectory, cancellationToken);
+    }
+
+    private async Task UploadLocalFileAsync(string source, string destination, string localDirectory,
+        CancellationToken cancellationToken)
+    {
         var sourcePath = Path.Combine(localDirectory, source);
         DownloadStaging.VerifyLocalRoot(Path.GetDirectoryName(sourcePath)!);
         if ((File.GetAttributes(sourcePath) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
@@ -181,17 +187,18 @@ internal sealed class RcloneRc : IRelayFiles, IDisposable
         }, true, cancellationToken);
     }
 
-    internal async Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token)
+    internal Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token, bool atBaseFolder = false) =>
+        ReadCompletionFileAsync(CompletionPath(batch, atBaseFolder), token);
+
+    private async Task<byte[]> ReadCompletionFileAsync(string remotePath, CancellationToken token)
     {
-        if (!BatchCompletion.IsBatchId(batch))
-            throw new ArgumentException("Invalid completion batch.");
         var temporary = Directory.CreateTempSubdirectory("ffr-marker-");
         var path = Path.Combine(temporary.FullName, BatchCompletion.Name);
         try
         {
             await CallAsync("operations/copyfile", new
             {
-                srcFs = remoteRoot, srcRemote = $"{batch}/{BatchCompletion.Name}",
+                srcFs = remoteRoot, srcRemote = remotePath,
                 dstFs = new { type = "local", _root = temporary.FullName }, dstRemote = BatchCompletion.Name,
             }, false, token);
             await using var file = File.OpenRead(path);
@@ -207,21 +214,29 @@ internal sealed class RcloneRc : IRelayFiles, IDisposable
         }
     }
 
-    internal async Task WriteCompletionAsync(string batch, byte[] contents, CancellationToken token)
+    internal async Task WriteCompletionAsync(string batch, byte[] contents, CancellationToken token, bool atBaseFolder = false)
     {
-        if (!BatchCompletion.IsBatchId(batch) || contents.Length is 0 or > BatchCompletion.MaxBytes)
+        var remotePath = CompletionPath(batch, atBaseFolder);
+        if (contents.Length is 0 or > BatchCompletion.MaxBytes)
             throw new ArgumentException("Invalid completion manifest.");
         var temporary = Directory.CreateTempSubdirectory("ffr-marker-");
         var path = Path.Combine(temporary.FullName, BatchCompletion.Name);
         try
         {
             await File.WriteAllBytesAsync(path, contents, token);
-            await UploadFromLocalAsync(BatchCompletion.Name, $"{batch}/{BatchCompletion.Name}", temporary.FullName, token);
+            await UploadLocalFileAsync(BatchCompletion.Name, remotePath, temporary.FullName, token);
         }
         finally
         {
             temporary.Delete(recursive: true);
         }
+    }
+
+    private static string CompletionPath(string batch, bool atBaseFolder)
+    {
+        if (!BatchCompletion.IsBatchId(batch))
+            throw new ArgumentException("Invalid completion batch.", nameof(batch));
+        return atBaseFolder ? $"{batch}.txt" : $"{batch}/{BatchCompletion.Name}";
     }
 
     private async Task<JsonElement> CallAsync(string operation, object payload, bool writes, CancellationToken token)

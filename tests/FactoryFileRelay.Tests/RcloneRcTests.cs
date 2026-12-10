@@ -6,6 +6,40 @@ namespace FactoryFileRelay.Tests;
 
 public sealed class RcloneRcTests
 {
+    [Theory]
+    [InlineData(false, "20261210120000/done.txt")]
+    [InlineData(true, "20261210120000.txt")]
+    public async Task CompletionTransfer_UsesOnlyTheSelectedManifestPath(bool atBaseFolder, string remotePath)
+    {
+        const string batch = "20261210120000";
+        var payload = "{}"u8.ToArray();
+        var requests = 0;
+        using var rc = Create(async (request, token) =>
+        {
+            Assert.Equal("/operations/copyfile", request.RequestUri!.AbsolutePath);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            var args = body.RootElement;
+            var reading = ++requests == 2;
+            Assert.Equal("drive:relay/a", args.GetProperty(reading ? "srcFs" : "dstFs").GetString());
+            Assert.Equal(remotePath, args.GetProperty(reading ? "srcRemote" : "dstRemote").GetString());
+            var local = args.GetProperty(reading ? "dstFs" : "srcFs");
+            Assert.Equal("local", local.GetProperty("type").GetString());
+            var name = args.GetProperty(reading ? "dstRemote" : "srcRemote").GetString();
+            var localPath = Path.Combine(local.GetProperty("_root").GetString()!, name!);
+            if (reading)
+                await File.WriteAllBytesAsync(localPath, payload, token);
+            else
+                Assert.Equal(payload, await File.ReadAllBytesAsync(localPath, token));
+            return Reply("{}");
+        });
+
+        await rc.WriteCompletionAsync(batch, payload, default, atBaseFolder);
+        Assert.Equal(payload, await rc.ReadCompletionAsync(batch, default, atBaseFolder));
+        await Assert.ThrowsAsync<ArgumentException>(() => rc.WriteCompletionAsync("../outside", payload, default, atBaseFolder));
+        await Assert.ThrowsAsync<ArgumentException>(() => rc.ReadCompletionAsync("../outside", default, atBaseFolder));
+        Assert.Equal(2, requests);
+    }
+
     [Fact]
     public async Task Probe_ReportsBackendCapabilitiesUsingAuthenticatedPost()
     {
