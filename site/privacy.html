@@ -3,25 +3,31 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="FactoryFileRelay 如何存取、使用、保存及分享 Google Drive 資料。">
-  <title>隱私權政策｜FactoryFileRelay</title>
+  <meta name="description" content="Factory File Relay 如何收集、使用、保存、分享及刪除 Google Drive 資料。">
+  <title>隱私權政策｜Factory File Relay</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header>
-    <a href="./">FactoryFileRelay</a>
+    <a href="./">Factory File Relay</a>
     <nav aria-label="網站導覽"><a href="privacy.html" aria-current="page">隱私權政策</a></nav>
   </header>
   <main class="policy">
     <h1>隱私權政策</h1>
-    <p>本政策說明 FactoryFileRelay 如何處理 Google Drive 資料，以及公開網站如何運作。</p>
-    <h2>存取與用途</h2>
-    <p>FactoryFileRelay 與部署人員設定的 rclone 使用 Google 授權，處理指定 Drive 中繼目錄內的檔案內容、批次清單與相關中繼資料，例如名稱、路徑、物件 ID、檔案大小、雜湊與垃圾桶狀態。這些資料用於上傳、列舉、下載、比對完整性、接續中斷的工作，以及在啟用接收後清理時將符合條件的中繼檔移入垃圾桶。</p>
+    <p>Factory File Relay 是在部署端執行的 Windows 檔案轉送工具。本政策涵蓋桌面工具透過 rclone 及 Google Drive API 處理的資料，以及此公開網站。</p>
+    <h2>收集哪些資料、從何處取得</h2>
+    <ul>
+      <li><strong>檔案與批次清單。</strong> 工廠端從作業人員指定的本機來源目錄讀取符合條件的既有檔案，將檔案及包含相對路徑、大小和 SHA-256 的批次清單寫入指定的 Drive 中繼資料夾。接收端從同一中繼位置讀取清單與待交付檔案內容。</li>
+      <li><strong>Google Drive 中繼資料。</strong> 透過 Google 授權取得中繼目錄及檔案的名稱或路徑、物件 ID、大小及可用的雜湊。啟用清理時，也會查詢原物件所在目錄與垃圾桶狀態。</li>
+      <li><strong>授權憑證。</strong> 作業人員授權後，rclone 在部署端管理 OAuth 權杖。若啟用接收後的 Drive API 清理，Factory File Relay 會從作業人員配置的本機來源讀取 Drive access token，並用它向 Google Drive API 驗證請求。</li>
+    </ul>
+    <h2>資料如何使用</h2>
+    <p>檔案內容只依設定上傳、暫存及交付。清單、大小與雜湊用來比對來源、中繼與接收檔案的完整性。物件及批次識別資料用來避免重複交付、接續中斷作業，以及在選用清理啟用時確認要移入垃圾桶的是原中繼物件。這些資料不會用於廣告或訓練生成式 AI，也不會透過 Google API 生成或修改影像。</p>
     <h2>儲存、保留與刪除</h2>
     <p>中繼檔與清單存於部署人員設定的 Drive 資料夾，交付檔存於指定的本機接收目錄。程式可能在本機工作目錄保存下載暫存檔，在 SQLite 保存傳輸狀態與識別資料，並依設定留下輪替日誌。檔案與本機狀態的保留期間由部署端管理。Drive 中的副本與垃圾桶資料也受 Google Drive 的保留設定約束。</p>
     <p>部署人員可在 Drive 管理或刪除雲端副本，並在停止相關轉送工作後，依部署環境的保留規則處理本機副本、暫存、狀態與日誌。你可在 Google 帳戶管理第三方連線並撤銷授權。撤銷授權會影響後續存取，已保存的副本仍須分別處理。</p>
     <h2>分享與安全</h2>
-    <p>檔案依設定在工廠端、Google Drive 和接收端之間傳送。存取中繼與交付檔的對象由部署端的 Drive 分享與本機權限控制。FactoryFileRelay 不會把檔案轉送至專案維護者或公開網站，也不會出售 Google 使用者資料，或將其用於廣告。</p>
+    <p>資料接收方包括提供中繼儲存的 Google Drive，以及部署端指定的接收主機和有權存取這些系統的人員。存取中繼與交付檔的對象由部署端的 Drive 分享與本機權限控制。程式不會把轉送檔案傳給專案維護者或公開網站，也不會出售 Google 使用者資料。</p>
     <p>rclone 在部署主機管理其授權設定。選用的 Drive API 清理功能從本機設定的來源取得存取權杖。程式以本機 loopback 與 rclone RC 通訊並要求驗證。部署人員負責限制主機、憑證、狀態與日誌的存取權限。</p>
     <p>FactoryFileRelay 對從 Google API 取得的資料之使用與傳輸遵守 <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>，包括 Limited Use 要求。</p>
     <h2>公開網站與聯絡</h2>
