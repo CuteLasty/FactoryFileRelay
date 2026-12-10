@@ -13,9 +13,13 @@ internal interface IBatchCompletionWriter : IUploadTransferRelay, IBatchCompleti
     Task WriteCompletionAsync(string batch, byte[] contents, CancellationToken token);
 }
 
-internal interface IBaseFolderCompletionWriter : IUploadTransferRelay
+internal interface IBaseFolderCompletionReader
 {
     Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token);
+}
+
+internal interface IBaseFolderCompletionWriter : IUploadTransferRelay, IBaseFolderCompletionReader
+{
     Task WriteBaseCompletionAsync(string batch, byte[] contents, CancellationToken token);
 }
 

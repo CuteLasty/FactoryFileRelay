@@ -1570,6 +1570,41 @@ public sealed class StateTests : IDisposable
         Assert.Single(relay.Copies);
     }
 
+    [Fact]
+    public async Task BaseFolderDiscovery_OnlyEnumeratesNewBatchesAndWaitsForStableCompleteData()
+    {
+        const string batch = "20261210120000";
+        var root = directory.CreateSubdirectory("base-discovery");
+        var payload = "synthetic"u8.ToArray();
+        File.WriteAllBytes(Path.Combine(root.FullName, "photo.jpg"), payload);
+        var relay = new BaseMarkerRelay(root.FullName) { MarkerName = batch + ".txt", IncludeLegacyRoots = true };
+        await relay.CopyAsync("photo.jpg", batch + "/photo.jpg", true, default);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload));
+        var manifest = BatchCompletion.Encode(batch, "batch-id", [new("photo.jpg", payload.Length, hash)]);
+        await Assert.ThrowsAsync<RcException>(() => relay.WriteBaseCompletionAsync(batch, manifest, default));
+        var planner = new DownloadBatchPlanner(relay);
+
+        relay.RejectRead = true;
+        Assert.Empty(await planner.DiscoverBaseFolderAsync(default));
+        Assert.All(relay.ListedPaths, path => Assert.Empty(path));
+        relay.RejectRead = false;
+        relay.HideMembers = true;
+        Assert.Empty(await planner.DiscoverBaseFolderAsync(default));
+        relay.HideMembers = false;
+        relay.Duplicate = true;
+        Assert.Empty(await planner.DiscoverBaseFolderAsync(default));
+        relay.Duplicate = false;
+        relay.ReplaceDuringRead = true;
+        Assert.Empty(await planner.DiscoverBaseFolderAsync(default));
+        relay.ReplaceDuringRead = false;
+        var plan = Assert.Single(await planner.DiscoverBaseFolderAsync(default));
+        Assert.Equal(batch, plan.Folder);
+        Assert.Equal("batch-id", plan.DirectoryId);
+        Assert.Equal("marker-id-replaced", plan.BaseFolderMarker!.ObjectId);
+        Assert.Equal("photo.jpg", Assert.Single(plan.Files).RelativePath);
+        Assert.All(relay.ListedPaths, path => Assert.True(path == "" || path == batch));
+    }
+
     private sealed class BaseMarkerRelay(string root) : UploadRelay(root, "success"), IBaseFolderCompletionWriter
     {
         private byte[]? marker;
@@ -1578,6 +1613,10 @@ public sealed class StateTests : IDisposable
         public int Writes { get; private set; }
         public bool Duplicate { get; set; }
         public bool ReplaceDuringRead { get; set; }
+        public bool RejectRead { get; set; }
+        public bool HideMembers { get; set; }
+        public bool IncludeLegacyRoots { get; set; }
+        public List<string> ListedPaths { get; } = [];
 
         public Task WriteBaseCompletionAsync(string batch, byte[] contents, CancellationToken token)
         {
@@ -1589,6 +1628,8 @@ public sealed class StateTests : IDisposable
 
         public Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token)
         {
+            if (RejectRead)
+                throw new RcException("operations/copyfile", RcFailure.Rejected);
             if (ReplaceDuringRead)
                 markerId += "-replaced";
             return Task.FromResult(marker!);
@@ -1596,7 +1637,13 @@ public sealed class StateTests : IDisposable
 
         public override async Task<IReadOnlyList<RcItem>> ListPublicationAsync(string path, bool recurse, CancellationToken token)
         {
+            ListedPaths.Add(path);
             var entries = await base.ListPublicationAsync(path, recurse, token);
+            if (path != "" && HideMembers)
+                return [];
+            if (path == "" && IncludeLegacyRoots)
+                entries = [.. entries, new("20261210110000_done", 0, true, "legacy-dir", null),
+                    new("20261210100000", 0, true, "nested-done-dir", null)];
             if (path != "" || (!Duplicate && marker is null))
                 return entries;
             var item = new RcItem(MarkerName, marker?.Length ?? 1, false, markerId, null);

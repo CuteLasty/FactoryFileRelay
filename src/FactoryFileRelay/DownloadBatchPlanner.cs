@@ -7,7 +7,8 @@ internal sealed record DownloadCandidate(string RelativePath, string ObjectId,
     FileFingerprint? Fingerprint, IntegrityResult Integrity);
 
 internal sealed record DownloadBatchPlan(string BatchId, string DirectoryId, IReadOnlyList<DownloadCandidate> Files,
-    bool CompletionMarker = false, CompletionCleanupMarker? MarkerReadyForCleanup = null)
+    bool CompletionMarker = false, CompletionCleanupMarker? MarkerReadyForCleanup = null,
+    CompletionCleanupMarker? BaseFolderMarker = null)
 {
     public string Folder => CompletionMarker ? BatchId : BatchId + "_done";
 }
@@ -41,6 +42,56 @@ internal sealed class DownloadBatchPlanner(IRelayFiles relay, ReceiveManifestJou
         }
         return plans;
     }
+
+    public async Task<IReadOnlyList<DownloadBatchPlan>> DiscoverBaseFolderAsync(CancellationToken token)
+    {
+        if (relay is not IBaseFolderCompletionReader reader)
+            throw new InvalidOperationException("The relay cannot read Base Folder completion markers.");
+
+        var roots = await relay.ListPublicationAsync("", false, token);
+        var plans = new List<DownloadBatchPlan>();
+        foreach (var marker in roots.Where(item => !item.IsDir && item.Path.EndsWith(".txt", StringComparison.Ordinal) &&
+            BatchCompletion.IsBatchId(item.Path[..^4])))
+        {
+            token.ThrowIfCancellationRequested();
+            var batch = marker.Path[..^4];
+            var directory = roots.FirstOrDefault(item => item.IsDir && item.Path == batch);
+            if (directory is null || !IsSameBaseMarker(roots, marker))
+                continue;
+            try
+            {
+                VerifyIdentity(roots, directory, batch + "_done");
+                var data = await reader.ReadBaseCompletionAsync(batch, token);
+                var manifest = BatchCompletion.Decode(data, batch, directory.ID!);
+                if (marker.Size != data.Length)
+                    continue;
+                var entries = await relay.ListPublicationAsync(batch, true, token);
+                if (entries.Any(entry => entry.ID == marker.ID || BatchCompletion.IsReservedPath(entry.Path)) ||
+                    !BatchCompletion.Matches(manifest.Members, entries))
+                    continue;
+                var current = await relay.ListPublicationAsync("", false, token);
+                VerifyIdentity(current, directory, batch + "_done");
+                if (IsSameBaseMarker(current, marker))
+                    plans.Add(new(batch, directory.ID!, BuildCandidates(entries), CompletionMarker: true,
+                        BaseFolderMarker: new(marker.ID!, Convert.ToHexString(SHA256.HashData(data)))));
+            }
+            catch (InvalidDataException)
+            {
+                // A partially visible or ambiguous batch can be checked again next round.
+            }
+            catch (RcException ex) when (ex.Failure == RcFailure.Rejected)
+            {
+                // A listed marker or batch directory can disappear before it is read.
+            }
+        }
+        return plans;
+    }
+
+    private static bool IsSameBaseMarker(IReadOnlyList<RcItem> roots, RcItem marker) =>
+        !string.IsNullOrWhiteSpace(marker.ID) && marker.Size is > 0 and <= BatchCompletion.MaxBytes &&
+        roots.Where(item => item.Path.Equals(marker.Path, StringComparison.OrdinalIgnoreCase) || item.ID == marker.ID)
+            .ToArray() is [{ IsDir: false } found] &&
+        found.Path == marker.Path && found.ID == marker.ID && found.Size == marker.Size;
 
     public async Task<bool> VerifyCandidateAsync(string batchId, string directoryId, DownloadCandidate candidate,
         CancellationToken token, bool requireFingerprint = true, bool completionMarker = false)

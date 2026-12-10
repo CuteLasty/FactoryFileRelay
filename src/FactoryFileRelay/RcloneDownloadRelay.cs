@@ -1,7 +1,7 @@
 namespace FactoryFileRelay;
 
 internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IDownloadCleanupRelay, IBatchCompletionReader,
-    ICompletionCleanupRelay, IDisposable
+    IBaseFolderCompletionReader, ICompletionCleanupRelay, IDisposable
 {
     private readonly RcloneRc rc;
     private readonly DriveConditionalTrash? trash;
@@ -21,6 +21,8 @@ internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IDownloadClea
     public string Scope { get; }
     public string LocalRoot { get; }
     public Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token) => rc.ReadCompletionAsync(batch, token);
+    public Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token) =>
+        rc.ReadCompletionAsync(batch, token, atBaseFolder: true);
 
     public Task<RcCapabilities> ProbeAsync(CancellationToken token) => rc.ProbeAsync(token);
     public Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken token) => rc.ListAsync(directory, token);
