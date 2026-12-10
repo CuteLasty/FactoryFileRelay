@@ -1,6 +1,21 @@
 # FactoryFileRelay 首版實作計畫
 
-狀態：階段 1 至 3 已完成。階段 4 離線轉接器與隔離 Drive 正常操作已驗收。依據 [AGENTS.md](../AGENTS.md)、[需求](requirements.md)、[架構](architecture.md)、[ADR 0001](adr/0001-local-state-and-restart-recovery.md) 與 [ADR 0002](adr/0002-drive-batch-directory-publication.md)。
+Windows 打包及驗收見 [部署說明](deployment.md) 與 [ADR 0011](adr/0011-bundled-rclone-windows-installer.md)。
+
+更新日期：2026-12-10
+
+## 目前狀態與下一步
+
+隔離 Drive 驗收使用測試主機的 `C:\Test\FactoryFileRelay\cfg\rclone.conf`，remote 為 `factory-drive:`，範圍限 FileRelayTest 的專屬子目錄。
+
+| 工作 | 狀態 | 下一個驗收關卡 |
+| --- | --- | --- |
+| 階段 1 至 4 | 基礎功能已完成，RC 已通過離線與隔離 Drive 驗收 | 新清單路徑的 RC 讀寫隨協定重驗 |
+| 階段 5、6、8 | Base Folder 清單已在 FileRelayTest 通過單檔發布、落地、清理及重跑驗收。CLI 固定採用該格式 | 同步升級配對服務並移除舊 YAML 模式欄位 |
+| 階段 7 與 Windows 安裝 | 原 SCM 接收啟停及重啟對帳、新版 LocalSystem 續期與無人登入開機上傳已驗證。使用者確認 WinForms 首次授權及新版接收服務驗收通過 | 隔離驗收完成 |
+| OAuth 公開資訊 | 網站原始碼與 Google 網站驗證檔已提交，等待 Google 品牌驗證 | 依使用者決定，本次略過；收到 Google 結果後再確認正式 URL 與審查狀態 |
+
+同層清單已通過離線與隔離 Drive 單檔端到端驗收，CLI 已固定採用同層清單。接收清理設定另需 `baseFolderId`。新版接收服務已由使用者確認通過。更大負載與部署排程維持在本次驗收範圍之外。
 
 ## 共同完成條件
 
@@ -62,9 +77,11 @@
 
 ## 5. 上傳批次與發布
 
+**協定更新已通過單檔隔離驗收。** Base Folder 第一層清單的上傳、接收、清理與重跑已依 [ADR 0013](adr/0013-base-folder-completion-manifest.md) 在隔離 Drive 驗證。
+
 **狀態：已完成。** RC 逐檔上傳、完整性、完成清單發布與選用來源刪除已驗收。來源清理中斷恢復與變動保留亦已離線驗收。
 
-- **Goal**：工廠端可在 `<timestamp>` 的根目錄寫入 `done.txt`，發布已驗證的整批檔案。
+- **Goal**：工廠端可在產品 Base Folder 第一層寫入 `<timestamp>.txt`，發布已驗證的整批檔案。
 - **Files expected to change**：`src/` Upload、批次狀態與來源處理模組，`tests/` 發布及恢復測試，`docs/progress.md`。
 - **Preconditions**：階段 2、3、4 的介面可用。真實 Drive 須通過完成清單讀寫與完整性驗證。
 - **Implementation tasks**：固定批次成員與時間戳，保留相對子目錄，逐檔上傳並驗證。整批成功後保存發布意圖，再寫入完成清單。以原批次與清單恢復，結果不明則待查。來源預設保留，明確設定刪除時須確認發布成功且來源未變動。
@@ -80,7 +97,7 @@
 - **Goal**：總公司端可驗證交付，或按 Skip 規則略過，然後逐檔清理。
 - **Files expected to change**：`src/` Download、同名策略及中繼清理模組，`tests/` 落地與清理測試，`docs/progress.md`。
 - **Preconditions**：階段 3、4 可用，可用測試批次獨立驗證；真實傳輸須採納完整性契約。Overwrite 上線前須驗證目標平台安全替換能力。
-- **Implementation tasks**：只接收完成清單與遠端成員一致的批次，並保留舊 `_done` 批次的讀取相容性。保持子目錄，先保存落地意圖，再以 `.tmp` 下載、驗證後改名。實作 Rename、Skip 及經驗證的 Overwrite。保存交付或略過結果後才排入中繼清理。
+- **Implementation tasks**：只由產品 Base Folder 第一層的 `<timestamp>.txt` 發現批次，核對同名目錄與遠端成員。驗證暫時未齊時留待下一輪，測試兩種舊格式均被略過。保持子目錄，先保存落地意圖，再以 `.tmp` 下載、驗證後改名。實作 Rename、Skip 及經驗證的 Overwrite。保存交付或略過結果後才排入中繼清理。
 - **Tests**：未發布批次被略過、Size／Hash 失敗、同名三種策略、磁碟滿、改名後中斷、刪除回應遺失、發現前完成唯讀對帳，以及指定單檔重新下載且保留舊暫存。
 - **Acceptance criteria**：暫存檔驗證前不可成為正式檔。Skip 保留既有檔並清理中繼；續做清理不會再次落地。失敗檔的中繼保留。
 - **恢復診斷**：已提供 `download-status`，可離線查詢單一任務的待處理成員、落地階段與重試條件。預設隱藏相對路徑，具體重試由 `download-retry` 重做遠端查核。

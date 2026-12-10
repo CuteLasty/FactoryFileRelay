@@ -1,6 +1,95 @@
 # FactoryFileRelay 實作進度
 
-更新日期：2026-12-07
+更新日期：2026-12-10
+
+## 清單協定固定為 Base Folder
+
+- 移除原始碼內的舊清單讀寫、改名發布、接收發現與清理分支。接收只從產品資料夾第一層的數字批次清單發現同名目錄。舊 SQLite 紀錄維持安全拒絕。
+- 移除舊協定專屬測試，並將重啟、交付及條件清理的測試改用同層清單。Build 及 CLI 啟動通過，176 項測試通過、13 項隔離 Drive 案例本輪略過。
+
+- 移除上下載任務的 `baseFolderManifest` 欄位。CLI 固定使用同層清單，清理仍需要接收任務的 `baseFolderId`。原有設定升級時須移除模式欄位；舊批次與待查寫入不會自動改寫。
+- Build 通過，193 項測試通過、13 項隔離 Drive 案例略過。更新隔離測試資料路徑與清理設定。
+
+## OAuth 公開網站
+
+- 使用者確認 Google 品牌驗證仍在處理。本次略過公開網站驗收，收到 Google 審查結果後再確認正式 URL 與審查狀態。
+
+## Windows 部署 — 匯入設定的 LocalSystem 憑證續期
+
+- 透過 SSH 將隔離主機的 `factory-drive:` profile 複製至受 ACL 保護的暫用目錄，將副本的憑證到期欄位設為過去時間。一次性 LocalSystem 排程成功取得不同且有效的 OAuth access token，並以唯讀方式列舉 FileRelayTest。排程與暫用目錄已清除。
+- SSH 重啟隔離主機後，確認 FactoryFileRelay 與 FactoryFileRelayRclone 均以 LocalSystem 自動進入 Running，且無互動使用者登入。使用者再加入四個檔案，確認重啟後批次 `202612100412419114833` 已發布。從 FileRelayTest 讀回同層完成清單，比對四個檔案的相對路徑及大小均相符。
+- 使用者確認先前已完成 WinForms 首次 Google OAuth 瀏覽器授權，並確認新版接收服務驗收通過。新版資料檔與清單收尾另有 FileRelayTest 隔離端到端驗收紀錄。
+
+## 階段 5／6／8 — 新版清單 CLI 與隔離驗收
+
+- 上下載任務可用 `baseFolderManifest: true` 啟用同層清單。啟用新版接收清理時，須提供 `baseFolderId` 並核對批次及清單父項。
+- Build 通過，0 警告、0 錯誤。193 項測試通過、13 項隔離 Drive 案例略過，CLI 啟動通過。
+- 另外透過 SSH 在 FileRelayTest 使用 `factory-drive:` 通過單檔端到端。確認同層清單位置、交付 SHA-256、資料檔與清單收尾，以及重跑無新交付。專屬測試目錄已清理。
+- 下一步驗證 WinForms／LocalSystem 部署的全新 Google OAuth 授權、續期與開機服務。建議使用隔離 Desktop OAuth 應用及授權帳號。
+
+## 階段 6 — Base Folder 清單收尾
+
+- 同層清單在所有資料檔清理確認後才送出條件寫入。核對明確指定的 Base Folder ID、批次目錄父項、清單物件與 SHA-256。寫入回應遺失後，以原 SQLite 意圖唯讀核對，遇到同名替代物件維持待查。
+- Build 通過，192 項測試通過、13 項隔離 Drive 案例略過，CLI 啟動通過。下一步將新版協定接入 CLI 並以隔離 Drive 驗收。
+
+## 階段 6 — Base Folder 接收身分與落地核對
+
+- 在接收 SQLite 保存清單模式、目錄與清單身分。落地與 Skip 檢查使用發現時的清單身分。重啟後，清單換件或原已清理成員重新出現均拒絕接續；有相符清理收據才接受缺少已清理成員。
+- Build 通過，0 警告、0 錯誤。191 項測試通過，13 項隔離 Drive 案例略過，CLI 啟動通過。
+- 新版 CLI 切換及遠端清理待完成。下一步要接上資料檔清理，並驗證同層清單條件清理所需的 Base Folder 物件 ID。
+- 隔離主機提供的設定檔已驗證可用，實際 remote 為 `factory-drive:`。FileRelayTest 根目錄唯讀查詢成功，但 rclone 根目錄結果未帶物件 ID。
+
+## 階段 6 — Base Folder 成員條件清理
+
+- 資料檔清理與對帳已接上同層清單的物件身分、內容指紋及 SQLite 紀錄。離線案例涵蓋 Skip 後清理、寫入收據、重啟後辨識缺少的成員，以及拒絕換件。Build 通過，191 項測試通過、13 項隔離 Drive 案例略過。
+- 同層清單收尾待完成。建議在接收任務明確提供 Base Folder 的 Drive ID，清理前核對批次目錄及清單的父項，再以既有條件寫入介面清理原清單。正式切換及隔離 Drive 端到端驗收待完成。
+
+## 2026-12-10 — Base Folder 接收發現
+
+- 新版規劃器由第一層數字批次清單定位同名目錄，核對完整成員、清單及目錄身分。離線案例涵蓋兩種舊格式不列舉、清單讀取遭拒、成員尚未齊全、重名及讀取期間換件。
+- Build 通過，0 警告、0 錯誤。190 項測試通過，13 項隔離 Drive 案例按設計略過。CLI 啟動通過。
+- 下一步將新版身分接入接收 SQLite、落地核對與部分清理續作。現有 CLI 仍沿用原協定，兩端切換及隔離 Drive 驗收待完成。
+
+## 2026-12-10 — Base Folder 清單發布與恢復
+
+- 新版發布將清單位置模式與批次身分存入 SQLite。對帳以第一層清單名稱、內容、前後物件身分及批次成員指紋核對，遇到重名或換件時保留待查，重啟不重送結果不明的寫入。
+- Build 通過，0 警告、0 錯誤。189 項測試通過、13 項隔離 Drive 案例按設計略過，CLI 啟動通過。
+- 既有 CLI 入口沿用舊協定。下一步建議實作新版接收發現，驗證第一層列舉、舊格式略過及清單先於資料可見的情境，再接續清理與隔離 Drive 驗收。
+
+## 2026-12-10 — Base Folder 清單 RC 讀寫
+
+- RC 轉接器可讀寫產品 Base Folder 第一層的 `<timestamp>.txt`，保留原有暫存與寫入結果不明的處理。只接受數字批次 ID，離線核對讀寫目的地、內容及無效路徑不送出請求。
+- Build 通過，0 警告、0 錯誤。188 項測試通過、13 項隔離 Drive 案例按設計略過，CLI 啟動通過。
+- 下一步將新路徑接入發布日誌與唯讀恢復，再與接收發現協調切換並驗收隔離 Drive。既有上下載入口仍沿用原清單路徑。
+
+## 2026-12-10 — 計畫盤點
+
+- 目前工作目錄的 `dotnet build` 通過，0 警告、0 錯誤。`dotnet test --no-build` 通過 186 項、略過 13 項隔離 Drive 案例。
+- 既有 SCM 與 Drive 驗收適用於原 `done.txt` 協定。新版 Base Folder 清單已定案，實作及端到端重驗待完成。下一個 Task 建議先實作發布與恢復。
+- WinForms／Inno Setup 及 LocalSystem 部署仍待用隔離 VM 驗證實際 OAuth、服務與開機後交付。OAuth 網站原始碼與驗證檔已有提交，正式 URL 和 Google 驗證結果待確認。
+
+## WinForms 設定程式
+
+- 0.1.9 新連線要求自有 Google OAuth Desktop app Client ID 和 Client Secret。上傳用 `drive`，基本下載用 `drive.readonly`。rclone 從受 ACL 保護的候選設定重新授權，取得 refresh token 後才接受。既有 `rclone.conf` 仍可匯入。已核對 rclone v1.76.0 命令，實際 Google OAuth 及 SYSTEM 續期仍待隔離環境驗證。
+
+- 0.1.8 讓產生與匯入的部署 YAML 省略選用的文件結束符，並以既有載入器做回歸驗證。部署預檢區分 RC 就緒、SYSTEM 工作、SQLite／日誌、角色設定、本機目錄及 Drive 列舉，並在受保護的部署目錄保存不含路徑與憑證的失敗分類。實際失敗原因仍待在回報主機重現。
+
+- 0.1.7 將任務草稿固定存入目前使用者的 FactoryFileRelay 資料目錄，並讓儲存及套用結果以對話框顯示。既有服務與同時套用分別回報，服務註冊仍針對全新部署。
+
+- 0.1.6 擴充 `scan.yaml`／`receive.yaml` 多任務編輯。可新增、切換、修改及刪除任務。儲存時檢查重複 ID 與本機或 Drive 目錄重疊，並保留既有任務的其他設定。建置通過，完整測試 178 項通過、13 項隔離 Drive 測試略過。WinForms 互動仍待實機驗收。
+
+- 0.1.5 加入單一任務 YAML 開啟、編輯及儲存。上傳使用 `scan.yaml`，下載使用 `receive.yaml`。保存任務欄位時保留其他設定值，多任務整份匯入與既有服務保護行為沿用。
+- 任務編輯器有 3 項新測試，涵蓋上傳往返與規則保留、下載 YAML 可由既有載入器讀取及多任務編輯拒絕。完整測試 175 項通過、13 項隔離 Drive 測試略過。WinForms 互動與部署尚待實機驗收。
+
+- 0.1.4 新增 Drive 子資料夾選擇視窗，逐層列舉並回填相對路徑，保留手動輸入。新增目錄解析測試，並以 rclone 1.76.0 的本機 alias 驗證根目錄與巢狀目錄的列舉命令。實際 Drive 帳號的 UI 驗收待完成。
+
+- 0.1.3 修正安裝精靈的開始功能表預設群組為 `FactoryFileRelay`。設定程式的捷徑放入安裝時所選的群組，且預設群組不沿用舊版的占位名稱。
+
+- 新增上傳／下載角色與目錄配對、rclone Google 授權／匯入、基本任務配置及多任務 YAML 匯入。Inno Setup 提供完成頁與開始功能表入口。
+- 全新部署沿用既有 PowerShell／WinSW 註冊邏輯，改用 LocalSystem，並以一次性 SYSTEM 排程工作執行預檢。通過後自動啟動兩項 SCM 服務並設定開機自啟。傳輸 API、YAML 格式及 SQLite 結構沿用既有契約。
+- `dotnet build` 通過，零警告與錯誤。`dotnet test` 通過 170 項，略過 13 項需隔離 Drive 的測試。新增 8 項配置請求與 YAML 匯入測試。
+- Windows PowerShell 5.1 語法檢查與 Git 空白檢查通過。Inno Setup 成功產出 `FactoryFileRelay-0.1.2-win-x64-Setup.exe` 測試包。
+- 待在隔離 Windows VM 驗證完整 Google OAuth、服務註冊與部分失敗清理、重開機無人登入自動傳檔，以及兩台主機實際交付。已有服務的主機維持原配置，設定程式本版不做原地移轉。
 
 ## 階段狀態與相依關係
 
@@ -453,3 +542,11 @@
 - 新增 `upload-stage-once`，取得工作鎖後規劃或沿用原批次，透過真實 RC 逐檔上傳驗證並回報結果。若已有發布意圖，回報需要對帳。批次與來源保留。
 - `dotnet build` 通過，0 warnings、0 errors。預設 `dotnet test` 為 127 項通過、4 項隔離測試跳過。FileRelayTest 上傳 CLI 單獨驗收通過，重跑沿用同一個批次，僅有一個遠端檔，批次未發布，測試資料已清理。
 - 階段 5 的結案阻礙為真實整目錄改名。已核對 rclone v1.73.1 的 `sync/move` 在部分失敗下會退回逐檔搬移。建議確認是否允許最小權限的獨立 Drive 授權，然後驗證按目錄 ID 更新名稱及中斷後對帳。完整發布入口與發布後來源處理仍待完成。
+# Windows 安裝包實驗（2026-12-08）
+
+- 0.1.1 安裝包改用 rclone 1.76.0 Windows amd64。提供的 ZIP 通過官方 SHA-256 校驗，本機 RC 帶帳密請求回報 v1.76.0，匿名請求回傳 HTTP 401。
+
+- 新增 Inno Setup 建置流程及雙服務生命週期。以 rclone 1.73.2、WinSW 2.12.0 和 Inno Setup 6.7.3 成功產出 `FactoryFileRelay-0.1.0-win-x64-Setup.exe`。
+- `dotnet build` 通過，零警告。 `dotnet test --no-build` 通過 162 項，略過 13 項需隔離 Drive 的案例。PowerShell 腳本語法檢查及 `git diff --check HEAD` 通過。
+- 本機以前景 rclone 測試 RC 服務環境變數，帶帳密請求成功，匿名請求回傳 HTTP 401。
+- 隔離 Windows VM 待驗收乾淨安裝、兩角色的服務帳號預檢、SCM 重啟及中斷復原、同版重裝、跨版升級與解除安裝後資料保留。

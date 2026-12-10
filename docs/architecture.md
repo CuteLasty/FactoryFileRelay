@@ -21,8 +21,12 @@ flowchart LR
     HQRC --> Download["總公司端 FactoryFileRelay Download"]
     Download --> Output["各產品目的目錄"]
     Output --> Training["訓練樣本使用者"]
-    Operator["維運人員"] -->|"設定及查閱日誌"| Upload
-    Operator -->|"設定及查閱日誌"| Download
+    Operator["安裝者"] --> FactorySetup["工廠端設定程式"]
+    Operator --> HQSetup["總公司端設定程式"]
+    FactorySetup -->|"配置上傳服務與 rclone"| Upload
+    HQSetup -->|"配置下載服務與 rclone"| Download
+    FactorySetup --> OAuth["瀏覽器 / Google OAuth"]
+    HQSetup --> OAuth
 ```
 
 ## Component boundaries｜元件邊界
@@ -37,6 +41,8 @@ flowchart LR
 | Download 流程 | 掃描已發布批次目錄、選擇目的路徑、驗證及正式落地、清理中繼。 |
 | 核心規則 | 路徑、檔案就緒、同名策略、狀態轉移及允許清理的條件。 |
 | 外部介面轉接 | 本機檔案與時鐘、SQLite、rclone RC、Rolling Log。 |
+| WinForms 設定程式 | 選擇主機角色、設定本機與 Drive 目錄、交由 rclone 完成授權或匯入配置，產生相容的任務 YAML。 |
+| PowerShell 部署 | 提權後保存正式配置，註冊服務，在 SYSTEM 下執行預檢，啟用開機自啟。Inno Setup 提供設定程式入口並管理套件檔案。 |
 
 ## Dependency direction｜依賴方向
 
@@ -44,6 +50,12 @@ Host 組裝流程及轉接器。流程依賴核心規則與應用層定義的介
 
 ```mermaid
 flowchart TD
+    Setup["Inno Setup"] --> UI["WinForms 設定程式入口"]
+    UI --> Provision["提權 PowerShell 部署"]
+    UI --> RcloneConfig["rclone 配置介面"]
+    Provision --> SCM["Windows SCM"]
+    Provision --> Preflight["SYSTEM 預檢"]
+    Preflight --> Host
     Host["CLI / Service Host"] --> Runner["任務執行器"]
     Runner --> Upload["Upload 流程"]
     Runner --> Download["Download 流程"]
@@ -62,7 +74,7 @@ flowchart TD
 
 - **TransferTask**：穩定任務 ID、角色、產品本機 Base Folder、Drive 根目錄與掃描、篩選、重試、同名及來源處理策略。
 - **SourceFileKey**：任務 ID 加正規化來源相對路徑。依設備不覆寫同一路徑的前提去重，無須解析產品 SN 或時間戳。
-- **RelayBatch**：不可重用的時間戳批次 ID、上傳成員與批次狀態。發布時在 `<timestamp>` 目錄寫入 `done.txt`。
+- **RelayBatch**：不可重用的時間戳批次 ID、上傳成員與批次狀態。發布時在產品 Base Folder 第一層寫入 `<timestamp>.txt`，與 `<timestamp>/` 同層。
 - **RelayFileKey**：下載任務 ID 加批次 ID 及批次內相對路徑。下載紀錄另保存選定的正式路徑、暫存路徑和交付結果。
 - **WorkRecord**：處理階段、嘗試次數、下一次可重試時間、最近錯誤及清理狀態。交付結果區分已送達、已略過及待查。
 
@@ -111,7 +123,7 @@ Overwrite 的同名替換只在受控本機 Windows NTFS 驗證。舊檔指紋�
 
 中繼清理流程根據落地結果確認遠端資料夾與物件身分，先保存意圖，再透過 `download-cleanup` 依物件 ID 將新版批次資料檔移入 Drive 資源回收筒。寫入前重查 RC 範圍內的批次與父目錄，並以 Drive API 強 ETag 限制條件寫入。新版批次在送出刪除及對帳時都會核對持久化的完成清單。每輪接收在發現批次前先唯讀對帳待處理的刪除意圖，摘要以 `reconciledCleanup` 回報本輪完成的筆數。原物件移位、原路徑被重用或批次身分變更時保留待查。
 
-批次發現只在原完成清單驗證通過、遠端已無資料檔且所有清單成員都已確認完成清理時，標記原 `done.txt` 物件為可收尾。接收摘要透過 `batchesReadyForCleanup` 回報批次數。`download-cleanup --finalize` 保存獨立收尾意圖，再以原物件 ID、直接父目錄、清單 SHA-256 及強 ETag 限制寫入。重啟後只在同一批次目錄仍在且完成檔與資料檔均已不在時補記完成。舊版批次維持既有相容流程。
+批次發現只在原完成清單驗證通過、遠端已無資料檔且所有清單成員都已確認完成清理時，標記 Base Folder 中原 `<timestamp>.txt` 物件為可收尾。接收摘要透過 `batchesReadyForCleanup` 回報批次數。`download-cleanup --finalize` 保存獨立收尾意圖，再以原清單物件 ID、清單的直接父目錄（Base Folder）ID、清單 SHA-256 及強 ETag 限制寫入。重啟後只在同一批次目錄仍在且完成檔與資料檔均已不在時補記完成。舊格式批次不進入此流程。
 
 `download-retry` 是操作人員指定的單檔恢復入口。暫存驗證失敗時先以 SQLite 條件更新更換暫存路徑，再透過同一套下載驗證和落地流程交付。舊暫存保持原位，因此先前的 RC 請求即使延遲完成，也只會寫入舊路徑。
 
@@ -132,7 +144,7 @@ Overwrite 的同名替換只在受控本機 Windows NTFS 驗證。舊檔指紋�
 接收批次發現可啟用 SQLite 重試預算。每次唯讀發現前保留一次配額及下次允許時間。退避中或已耗盡時回報摘要並保留待清理項目。發現成功重置計數，後續的檔案寫入不消耗此配額。
 
 操作人員可在停止接收程序後，使用原 YAML 重設單一任務目前中繼範圍的既有預算。復原命令持有共用工作鎖，僅存取既有 SQLite。
-3. **發布方式**：整批驗證後先保存待發布狀態，再把 `done.txt` 上傳至原批次目錄。下載端在清單與完整成員吻合後才接受，保留批次內相對路徑。舊 `_done` 批次仍可讀取。詳見 [ADR 0006](adr/0006-done-manifest-publication.md)。
+3. **發布方式**：整批驗證後先保存待發布狀態，再把 `<timestamp>.txt` 上傳至產品 Base Folder 第一層。下載端只列舉第一層發現清單，再確認檔名、清單批次 ID、同名目錄與成員是否吻合。清單暫時讀不到或首次成員未齊時，留待下一輪。下載保留批次內相對路徑。舊格式取消。詳見 [ADR 0013](adr/0013-base-folder-completion-manifest.md)。
 4. 總公司端先保存落地意圖及選定路徑。下載至目的目錄同一檔案系統的專屬 `.tmp`，驗證成功才正式改名。Rename 選定的名稱跨重啟沿用。Overwrite 僅在新檔驗證成功且平台支援安全替換時執行。Skip 保留同名既有檔，不下載、不比較內容，記錄略過後清理中繼。
 5. 上傳端確認發布後按設定保留、刪除或移動來源，預設保留。下載端保存已交付或已略過結果後才逐檔清理，清理可批次排程。批次全部檔案完成清理後，才由內向外移除空目錄。
 
@@ -147,10 +159,10 @@ sequenceDiagram
     U->>US: 保存批次與上傳意圖
     U->>R: 上傳照片並核對大小與 Hash
     U->>US: 保存整批驗證結果及待發布意圖
-    U->>R: 在原批次目錄寫入 done.txt
+    U->>R: 在產品 Base Folder 寫入 timestamp.txt
     U->>US: 保存已發布結果
     Note over U: 依設定處理來源，預設保留
-    D->>R: 核對 done.txt 與完整成員
+    D->>R: 列舉 Base Folder 第一層並核對 timestamp.txt 與批次成員
     alt 同名且設定 Skip
         D->>DS: 保存 Skipped 與待清理
     else 下載並交付
@@ -184,7 +196,7 @@ sequenceDiagram
 - YAML 保存角色、任務 ID、目錄、過濾條件、掃描與等待間隔、清理策略及重試、並行參數。變更須走重新啟動和設定檢查。YAML 記錄 rclone remote 參照，授權由 rclone 管理。
 - RC 轉接器封裝健康檢查、列舉、查詢、單檔傳輸及刪除。若使用非同步 job，HTTP 成功只代表已受理，須確認 job 結果與可觀察的檔案狀態。RC 操作範圍可參考 [rclone RC 官方文件](https://rclone.org/rc/)。
 - 階段 4 離線轉接器使用同步 POST，固定工作目錄並驗證相對路徑，區分讀取失敗與寫入結果不明。寫入結果不明時由呼叫端重新查詢。RC 憑證由環境提供，連線只接受 loopback IP，停用 Proxy 和重新導向。單檔複製所用的本機 rclone remote 必須由操作人員限制在專用目錄。
-- 發布對帳使用事前保存的目錄 ID 與預期檔案清單，核對 `done.txt` 完整內容、實際檔案及目錄身分。缺標記或結果衝突時保留待查，避免重送。讀取失敗保留 RC 錯誤分類。
+- 發布對帳使用事前保存的目錄 ID 與預期檔案清單，分別核對 Base Folder 的 `<timestamp>.txt`、實際檔案與批次目錄身分。缺標記或結果衝突時保留待查，避免重送。讀取失敗保留 RC 錯誤分類。
 - 發布意圖先提交 SQLite，再由上傳流程寫入完成檔。重啟後依任務與批次讀回意圖。呼叫端須用同一份中繼設定建立 RC 轉接器與日誌範圍。保存意圖與保存結果各自完成後才跨越外部操作邊界。
 - RC 列舉子目錄時回傳相對於 remote 根的路徑。轉接器檢查查詢目錄前綴後移除它，提供對帳所需的批次內相對路徑。回應中的路徑若位於查詢範圍外，視為無效回應。
 - 上傳比對來源指紋與遠端大小及 SHA-256，下載比對遠端指紋與本機暫存檔。遠端缺值或驗證失敗時保留來源或中繼檔，暫停發布或交付。讀回驗證留待評估，詳見 [ADR 0004](adr/0004-transfer-integrity.md)。
@@ -208,7 +220,7 @@ sequenceDiagram
 
 ## Deployment model｜部署模型
 
-工廠一台主機跑 Upload，總公司一台跑 Download，各有本機 rclone RC 行程、持久設定、狀態與日誌。維運人員先配置 rclone 並確認服務身分能讀寫相應資料夾。CLI 可用來驗證同一設定，正式運行由作業系統服務管理與重啟。作業系統、服務註冊方式及支援的 rclone 版本在環境確認後定案。
+工廠一台 Windows 主機跑 Upload，總公司一台跑 Download，各有本機 rclone RC、持久設定、狀態與日誌。Inno Setup 交付主程式、WinForms、rclone v1.76.0 與 WinSW。WinForms 在登入者身分下取得候選配置，套用時提權將配置寫入受保護的 ProgramData。一次性 SYSTEM 排程工作執行既有 CLI 預檢，通過後啟動兩項 SCM 服務並啟用開機自啟。傳輸端沿用既有 YAML、RC API 與 SQLite，設定程式可在服務啟用後關閉。既有服務由維運流程處理。詳見 [ADR 0012](adr/0012-localsystem-setup-program.md)。
 
 ## Observability｜可觀測性
 
@@ -232,9 +244,9 @@ sequenceDiagram
 
 | ADR 候選 | 決策及驗證重點 |
 | --- | --- |
-| Drive 批次發布 | 完成檔格式見 ADR 0006。正式環境仍需驗證可見順序、異常與清理。 |
+| Drive 批次發布 | 完成檔格式見 ADR 0013。正式環境仍需驗證可見順序、異常與清理。 |
 | 本機持久化與去重範圍 | 記錄 SQLite 所有權、意圖對帳、工作識別與不涵蓋的換機情境。驗證掉電或程序崩潰後的副作用邊界。 |
 | SHA-256 相容性與備援 | 首版契約見 [ADR 0004](adr/0004-transfer-integrity.md)。正式環境仍需驗證可用性，並按需要評估讀回流量。 |
-| 部署與信任邊界 | 確認目標作業系統、服務身分、Drive 授權與最小權限，以及 RC 身分驗證和憑證位置。 |
+| 既有部署原地移轉與信任邊界 | 新部署身分見 ADR 0012。舊服務的狀態保留、服務帳號移轉及權限調整待決。正式 Drive 授權與權限仍待驗收。 |
 
 另待確認來源移動的目的地與跨磁碟行為、失敗檔的重新排入方式、日誌保留與 OAuth 公開資訊的正式發布位置。ADR 候選於決策和驗證結果可記錄後再寫入 `docs/adr/`。

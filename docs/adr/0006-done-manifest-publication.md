@@ -1,5 +1,6 @@
 # ADR 0006：以 done.txt 發布批次
 
+本決策已由 [ADR 0013](0013-base-folder-completion-manifest.md) 取代。下文保留歷史紀錄。
 ## 決策
 
 本決策取代 ADR 0002 的整目錄改名。上傳端保留數字批次目錄，逐檔確認大小與 SHA-256，重查目錄 ID 與全數成員，再提交 SQLite 意圖。最後透過既有 rclone RC 上傳根目錄的 `done.txt`。此檔名保留給協議，不能當成來源成員。

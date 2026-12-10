@@ -16,5 +16,10 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/FactoryFileRelay/FactoryFileRelay.csproj" />
+    <Compile Include="../../src/FactoryFileRelay.Setup/SetupRequest.cs" Link="Setup/SetupRequest.cs" />
+    <Compile Include="../../src/FactoryFileRelay.Setup/DriveFolderListing.cs" Link="Setup/DriveFolderListing.cs" />
+    <Compile Include="../../src/FactoryFileRelay.Setup/DriveOAuthConfiguration.cs" Link="Setup/DriveOAuthConfiguration.cs" />
+    <Compile Include="../../src/FactoryFileRelay.Setup/TaskConfigurationImport.cs" Link="Setup/TaskConfigurationImport.cs" />
+    <Compile Include="../../src/FactoryFileRelay.Setup/TaskYamlEditor.cs" Link="Setup/TaskYamlEditor.cs" />
   </ItemGroup>
 </Project>

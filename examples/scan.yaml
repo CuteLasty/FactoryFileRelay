@@ -1,11 +1,11 @@
 tasks:
   - taskId: product-a
     sourceRoot: ./photos/product-a
-    driveFolder: drive:relay/product-a
+    driveFolder: factory-drive:relay/product-a
     waitMinutes: 5
     include: ["**/*.jpg", "**/*.jpeg"]
     exclude: ["**/drafts/**"]
   - taskId: product-b
     sourceRoot: ./photos/product-b
-    driveFolder: drive:relay/product-b
+    driveFolder: factory-drive:relay/product-b
     include: ["**/*.png"]
