@@ -2,7 +2,8 @@ using System.Text.Json;
 
 namespace FactoryFileRelay;
 
-internal sealed record PublicationIntent(string Scope, string DirectoryId, PublicationMember[] Members, bool CompletionMarker = false);
+internal sealed record PublicationIntent(string Scope, string DirectoryId, PublicationMember[] Members,
+    bool CompletionMarker = false, bool BaseFolderMarker = false);
 
 internal sealed class PublicationJournal(WorkStore store, PublicationReconciler reconciler, string scope)
 {
@@ -18,13 +19,13 @@ internal sealed class PublicationJournal(WorkStore store, PublicationReconciler 
 
     // A caller may issue the initial rename only after this insert succeeds.
     public bool TryPrepare(string taskId, string batch, string directoryId, IReadOnlyList<PublicationMember> members,
-        bool completionMarker = false)
+        bool completionMarker = false, bool baseFolderMarker = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(scope);
         var snapshot = members.ToArray();
         PublicationReconciler.ValidateManifest(batch, directoryId, snapshot);
         return store.TryBegin(Key(taskId, batch),
-            JsonSerializer.Serialize(new PublicationIntent(scope, directoryId, snapshot, completionMarker)));
+            JsonSerializer.Serialize(new PublicationIntent(scope, directoryId, snapshot, completionMarker, baseFolderMarker)));
     }
 
     public async Task<PublicationObservation> RecoverAsync(string taskId, string batch, CancellationToken cancellationToken)
@@ -40,7 +41,9 @@ internal sealed class PublicationJournal(WorkStore store, PublicationReconciler 
         if (record.Status == WorkStatus.NeedsReview)
             return PublicationObservation.NeedsReview;
 
-        var observation = intent.CompletionMarker
+        var observation = intent.BaseFolderMarker
+            ? await reconciler.ObserveBaseFolderMarkerAsync(batch, intent.DirectoryId, intent.Members, cancellationToken)
+            : intent.CompletionMarker
             ? await reconciler.ObserveMarkerAsync(batch, intent.DirectoryId, intent.Members, cancellationToken)
             : await reconciler.ObserveAsync(batch, intent.DirectoryId, intent.Members, cancellationToken);
         if (observation == PublicationObservation.Published && !store.TrySaveResult(key, WorkStatus.Completed))

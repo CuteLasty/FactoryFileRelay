@@ -13,6 +13,12 @@ internal interface IBatchCompletionWriter : IUploadTransferRelay, IBatchCompleti
     Task WriteCompletionAsync(string batch, byte[] contents, CancellationToken token);
 }
 
+internal interface IBaseFolderCompletionWriter : IUploadTransferRelay
+{
+    Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token);
+    Task WriteBaseCompletionAsync(string batch, byte[] contents, CancellationToken token);
+}
+
 internal sealed record BatchCompletion(int Version, string BatchId, PublicationMember[] Members)
 {
     public const string Name = "done.txt";

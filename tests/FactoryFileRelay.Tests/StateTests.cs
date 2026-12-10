@@ -1498,8 +1498,9 @@ public sealed class StateTests : IDisposable
     private static UploadCycleResult RunUploadCycle(WorkStore store, IUploadPublicationRelay relay, TimeProvider clock,
         ScanTask task) => new UploadCycle(store, relay, clock).RunAsync(task, default).GetAwaiter().GetResult();
 
-    private static BatchPublicationResult Publish(WorkStore store, IUploadPublicationRelay relay, ScanTask task, string batchId) =>
-        new UploadBatchPublication(store, relay).PublishAsync(task, batchId, default).GetAwaiter().GetResult();
+    private static BatchPublicationResult Publish(WorkStore store, IUploadPublicationRelay relay, ScanTask task, string batchId,
+        bool baseFolderMarker = false) =>
+        new UploadBatchPublication(store, relay, baseFolderMarker).PublishAsync(task, batchId, default).GetAwaiter().GetResult();
 
     [Fact]
     public async Task CompletionMarker_RecoversLostWriteAndWaitsForCompleteManifest()
@@ -1535,6 +1536,72 @@ public sealed class StateTests : IDisposable
         var received = Assert.Single(await planner.DiscoverAsync(default));
         Assert.True(received.CompletionMarker);
         Assert.Equal("photo.jpg", Assert.Single(received.Files).RelativePath);
+    }
+
+    [Fact]
+    public void BaseFolderPublication_RecoversFromSavedLayoutWithoutRepeatingTheWrite()
+    {
+        var root = directory.CreateSubdirectory("base-marker");
+        File.WriteAllText(Path.Combine(root.FullName, "photo.jpg"), "synthetic");
+        var relay = new BaseMarkerRelay(root.FullName);
+        var task = new ScanTask { TaskId = "product", SourceRoot = root.FullName, DriveFolder = relay.Scope };
+        string batch;
+        using (var initial = StateSession.TryOpen(directory.FullName)!)
+        {
+            batch = new UploadBatchPlanner(initial.Store, new BatchClock()).Plan(task)!.BatchId;
+            relay.MarkerName = batch + ".txt";
+            relay.Duplicate = true;
+            Assert.Equal(BatchPublicationStatus.NeedsReview, Publish(initial.Store, relay, task, batch, baseFolderMarker: true).Status);
+            Assert.Equal(0, relay.Writes);
+            relay.Duplicate = false;
+            Assert.Equal(BatchPublicationStatus.NeedsReview, Publish(initial.Store, relay, task, batch, baseFolderMarker: true).Status);
+        }
+
+        using var restarted = StateSession.TryOpen(directory.FullName)!;
+        relay.Duplicate = true;
+        Assert.Equal(BatchPublicationStatus.NeedsReview, Publish(restarted.Store, relay, task, batch).Status);
+        relay.Duplicate = false;
+        relay.ReplaceDuringRead = true;
+        Assert.Equal(BatchPublicationStatus.NeedsReview, Publish(restarted.Store, relay, task, batch).Status);
+        relay.ReplaceDuringRead = false;
+        Assert.Equal(BatchPublicationStatus.Published, Publish(restarted.Store, relay, task, batch).Status);
+        Assert.Equal(1, relay.Writes);
+        Assert.Equal(0, relay.Renames);
+        Assert.Single(relay.Copies);
+    }
+
+    private sealed class BaseMarkerRelay(string root) : UploadRelay(root, "success"), IBaseFolderCompletionWriter
+    {
+        private byte[]? marker;
+        private string markerId = "marker-id";
+        public string MarkerName { get; set; } = "";
+        public int Writes { get; private set; }
+        public bool Duplicate { get; set; }
+        public bool ReplaceDuringRead { get; set; }
+
+        public Task WriteBaseCompletionAsync(string batch, byte[] contents, CancellationToken token)
+        {
+            Assert.Equal(MarkerName, batch + ".txt");
+            Writes++;
+            marker = contents;
+            return Task.FromException(new RcException("operations/copyfile", RcFailure.OutcomeUnknown));
+        }
+
+        public Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token)
+        {
+            if (ReplaceDuringRead)
+                markerId += "-replaced";
+            return Task.FromResult(marker!);
+        }
+
+        public override async Task<IReadOnlyList<RcItem>> ListPublicationAsync(string path, bool recurse, CancellationToken token)
+        {
+            var entries = await base.ListPublicationAsync(path, recurse, token);
+            if (path != "" || (!Duplicate && marker is null))
+                return entries;
+            var item = new RcItem(MarkerName, marker?.Length ?? 1, false, markerId, null);
+            return Duplicate ? [.. entries, item, item with { ID = "duplicate-id" }] : [.. entries, item];
+        }
     }
 
     private sealed class MarkerRelay(string root) : UploadRelay(root, "success"), IBatchCompletionWriter

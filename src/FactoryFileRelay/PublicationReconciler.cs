@@ -27,7 +27,7 @@ internal sealed class PublicationReconciler(IRelayFiles relay)
     }
 
     public async Task<string?> VerifyOriginalAsync(string batch, IReadOnlyList<PublicationMember> members,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool baseFolderMarker = false)
     {
         var roots = await relay.ListPublicationAsync("", false, cancellationToken);
         var original = roots.FirstOrDefault(item => item.IsDir && item.Path == batch);
@@ -36,7 +36,8 @@ internal sealed class PublicationReconciler(IRelayFiles relay)
             return null;
 
         ValidateManifest(batch, original.ID, members);
-        return await MatchesDirectoryAsync(batch, batch + "_done", original.ID, members, cancellationToken)
+        return await MatchesDirectoryAsync(batch, batch + "_done", original.ID, members, cancellationToken,
+            requireNoBaseMarker: baseFolderMarker)
             ? original.ID
             : null;
     }
@@ -64,8 +65,37 @@ internal sealed class PublicationReconciler(IRelayFiles relay)
             ? PublicationObservation.Published : PublicationObservation.NeedsReview;
     }
 
+    public async Task<PublicationObservation> ObserveBaseFolderMarkerAsync(string batch, string directoryId,
+        IReadOnlyList<PublicationMember> members, CancellationToken token)
+    {
+        if (relay is not IBaseFolderCompletionWriter reader)
+            throw new InvalidOperationException("The relay cannot read Base Folder completion markers.");
+        var expected = BatchCompletion.Encode(batch, directoryId, members);
+        var name = batch + ".txt";
+        var roots = await relay.ListPublicationAsync("", false, token);
+        if (!OnlyExpectedDirectory(roots, batch, batch + "_done", directoryId))
+            return PublicationObservation.NeedsReview;
+        var candidates = BaseMarkers(roots, name);
+        if (candidates.Length == 0)
+            return PublicationObservation.OriginalObserved;
+        if (candidates is not [{ IsDir: false } marker] || marker.Path != name || marker.Size != expected.Length ||
+            string.IsNullOrWhiteSpace(marker.ID) || marker.ID == directoryId)
+            return PublicationObservation.NeedsReview;
+        if (!(await reader.ReadBaseCompletionAsync(batch, token)).AsSpan().SequenceEqual(expected) ||
+            !await MatchesDirectoryAsync(batch, batch + "_done", directoryId, members, token))
+            return PublicationObservation.NeedsReview;
+        roots = await relay.ListPublicationAsync("", false, token);
+        return OnlyExpectedDirectory(roots, batch, batch + "_done", directoryId) &&
+            BaseMarkers(roots, name) is [var confirmed] && confirmed.ID == marker.ID &&
+            confirmed.Path == name && !confirmed.IsDir && confirmed.Size == marker.Size
+            ? PublicationObservation.Published : PublicationObservation.NeedsReview;
+    }
+
+    private static RcItem[] BaseMarkers(IReadOnlyList<RcItem> roots, string name) =>
+        roots.Where(item => item.Path.Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray();
+
     private async Task<bool> MatchesDirectoryAsync(string name, string other, string directoryId,
-        IReadOnlyList<PublicationMember> members, CancellationToken cancellationToken)
+        IReadOnlyList<PublicationMember> members, CancellationToken cancellationToken, bool requireNoBaseMarker = false)
     {
         var entries = await relay.ListPublicationAsync(name, true, cancellationToken);
         var files = new Dictionary<string, RcItem>(StringComparer.Ordinal);
@@ -81,7 +111,8 @@ internal sealed class PublicationReconciler(IRelayFiles relay)
             return false;
 
         var roots = await relay.ListPublicationAsync("", false, cancellationToken);
-        return OnlyExpectedDirectory(roots, name, other, directoryId);
+        return OnlyExpectedDirectory(roots, name, other, directoryId) &&
+            (!requireNoBaseMarker || BaseMarkers(roots, name + ".txt").Length == 0);
     }
 
     internal static void ValidateManifest(string batch, string directoryId, IReadOnlyList<PublicationMember> members)

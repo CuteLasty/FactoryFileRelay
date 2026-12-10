@@ -11,7 +11,7 @@ internal enum BatchPublicationStatus { Published, BlockedByTransfer, NeedsReview
 internal sealed record BatchPublicationResult(BatchPublicationStatus Status, UploadTransferResult? Transfer = null,
     decimal PublishedBytes = 0);
 
-internal sealed class UploadBatchPublication(WorkStore store, IUploadTransferRelay relay)
+internal sealed class UploadBatchPublication(WorkStore store, IUploadTransferRelay relay, bool baseFolderMarker = false)
 {
     public async Task<BatchPublicationResult> PublishAsync(ScanTask task, string batchId, CancellationToken token)
     {
@@ -29,20 +29,25 @@ internal sealed class UploadBatchPublication(WorkStore store, IUploadTransferRel
             var transfer = await new UploadBatchTransfer(store, relay).VerifyAsync(task, batchId, token);
             if (transfer.Status != UploadTransferStatus.Verified)
                 return new BatchPublicationResult(BatchPublicationStatus.BlockedByTransfer, transfer);
-            var directoryId = await reconciler.VerifyOriginalAsync(batchId, transfer.Members, token);
+            var directoryId = await reconciler.VerifyOriginalAsync(batchId, transfer.Members, token, baseFolderMarker);
             if (directoryId is null)
                 return new BatchPublicationResult(BatchPublicationStatus.NeedsReview);
 
             var marker = relay as IBatchCompletionWriter;
-            var contents = marker is null ? null : BatchCompletion.Encode(batchId, directoryId, transfer.Members);
-            if (marker is null && relay is not IUploadPublicationRelay)
+            var baseMarker = baseFolderMarker ? relay as IBaseFolderCompletionWriter
+                ?? throw new InvalidOperationException("The relay does not support Base Folder publication.") : null;
+            var contents = marker is null && baseMarker is null ? null : BatchCompletion.Encode(batchId, directoryId, transfer.Members);
+            if (marker is null && baseMarker is null && relay is not IUploadPublicationRelay)
                 throw new InvalidOperationException("The relay does not support batch publication.");
             token.ThrowIfCancellationRequested();
-            if (journal.TryPrepare(task.TaskId, batchId, directoryId, transfer.Members, completionMarker: marker is not null))
+            if (journal.TryPrepare(task.TaskId, batchId, directoryId, transfer.Members,
+                completionMarker: baseMarker is null && marker is not null, baseFolderMarker: baseMarker is not null))
             {
                 try
                 {
-                    if (marker is not null)
+                    if (baseMarker is not null)
+                        await baseMarker.WriteBaseCompletionAsync(batchId, contents!, token);
+                    else if (marker is not null)
                         await marker.WriteCompletionAsync(batchId, contents!, token);
                     else
                         await ((IUploadPublicationRelay)relay).RenameBatchAsync(batchId, directoryId, token);
