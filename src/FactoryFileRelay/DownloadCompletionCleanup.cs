@@ -9,11 +9,10 @@ internal sealed record CompletionCleanupIntent(string Scope, string LocalRoot, s
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public RelayCleanupTarget Target => new(Scope, BatchId, DirectoryId,
-        BaseFolderId is null ? BatchCompletion.Name : BatchId + ".txt", Marker.ObjectId, true,
-        BaseFolderId is null ? null : Marker);
+        BatchCompletion.FileName(BatchId), Marker.ObjectId, true, Marker);
 }
 
-internal interface ICompletionCleanupRelay : IDownloadStagingRelay, IBatchCompletionReader
+internal interface ICompletionCleanupRelay : IDownloadStagingRelay, IBaseFolderCompletionReader
 {
     Task DeleteCompletionAsync(CompletionCleanupIntent intent, CancellationToken token);
 }
@@ -23,7 +22,7 @@ internal interface IBaseFolderCleanupRelay
     Task<bool> VerifyBatchParentAsync(CompletionCleanupIntent intent, CancellationToken token);
 }
 
-internal sealed class DownloadCompletionCleanup(WorkStore store, ICompletionCleanupRelay relay, string? baseFolderId = null)
+internal sealed class DownloadCompletionCleanup(WorkStore store, ICompletionCleanupRelay relay, string baseFolderId)
 {
     public async Task<(int Completed, int NeedsReview)> RunAsync(string taskId, CancellationToken token)
     {
@@ -43,11 +42,11 @@ internal sealed class DownloadCompletionCleanup(WorkStore store, ICompletionClea
         }
 
         var planner = new DownloadBatchPlanner(relay, journal);
-        var batches = baseFolderId is null ? await planner.DiscoverAsync(token) : await planner.DiscoverBaseFolderAsync(token);
+        var batches = await planner.DiscoverBaseFolderAsync(token);
         foreach (var batch in batches)
         {
             token.ThrowIfCancellationRequested();
-            var marker = baseFolderId is null ? batch.MarkerReadyForCleanup : batch.Files.Count == 0 ? batch.BaseFolderMarker : null;
+            var marker = batch.Files.Count == 0 ? batch.BaseFolderMarker : null;
             if (marker is null)
                 continue;
             var key = new WorkKey(WorkOperation.CompletionCleanup, taskId, batch.BatchId, "");
@@ -89,11 +88,9 @@ internal sealed class DownloadCompletionCleanup(WorkStore store, ICompletionClea
                     return;
                 }
                 var entries = await relay.ListPublicationAsync(intent.BatchId, true, token);
-                if (entries.Any(item => !item.IsDir || item.ID == target.ObjectId ||
-                        BatchCompletion.IsReservedPath(item.Path)) ||
+                if (entries.Any(item => !item.IsDir || item.ID == target.ObjectId) ||
                     !MatchesRoots(await relay.ListPublicationAsync("", false, token), intent) ||
-                    (intent.BaseFolderId is not null && (relay is not IBaseFolderCleanupRelay baseRelay ||
-                        !await baseRelay.VerifyBatchParentAsync(intent, token))))
+                    (relay is not IBaseFolderCleanupRelay baseRelay || !await baseRelay.VerifyBatchParentAsync(intent, token)))
                 {
                     needsReview++;
                     return;
@@ -111,6 +108,6 @@ internal sealed class DownloadCompletionCleanup(WorkStore store, ICompletionClea
 
     private static bool MatchesRoots(IReadOnlyList<RcItem> roots, CompletionCleanupIntent intent) =>
         DownloadRelayCleanup.IsSameBatch(roots, intent.Target, intent.BatchId) &&
-        (intent.BaseFolderId is null || !roots.Any(item => item.ID == intent.Marker.ObjectId ||
-            item.Path.Equals(intent.Target.RelativePath, StringComparison.OrdinalIgnoreCase)));
+        !roots.Any(item => item.ID == intent.Marker.ObjectId ||
+            item.Path.Equals(intent.Target.RelativePath, StringComparison.OrdinalIgnoreCase));
 }

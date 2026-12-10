@@ -74,7 +74,7 @@ dotnet run --project src/FactoryFileRelay -- upload-stage-once http://127.0.0.1:
 
 此命令會規劃或沿用原批次，回報逐檔驗證後的批次狀態。批次維持原名，來源保留。結束碼 `0` 為已驗證或無候選，`2` 為設定或執行錯誤，`3` 為鎖已占用，`4` 為有批次未驗證或須發布對帳。
 
-要在同一輪完成發布，可用 `upload-once`。資料上傳至產品 Drive 資料夾下的 `<timestamp>/`，所有成員驗證通過後，同層發布包含批次 ID、相對路徑、大小及 SHA-256 的 JSON 清單 `<timestamp>.txt`。接收端從同層清單發現批次。
+要在同一輪完成發布，可用 `upload-once`。資料上傳至產品 Drive 資料夾下的 `<timestamp>/`，所有成員驗證通過後，同層發布包含批次 ID、相對路徑、大小及 SHA-256 的 JSON 清單 `<timestamp>.txt`。接收端只列舉產品資料夾第一層符合數字批次名稱的 `*.txt`，核對清單與同名目錄後才接收。
 
 升級前請先處理舊格式的待處理批次，再同步升級兩端並移除現有 YAML 任務中的 `baseFolderManifest`。若要啟用自動清理或執行 `download-cleanup`，接收任務須設定 `baseFolderId` 為產品 Drive 資料夾的物件 ID。
 

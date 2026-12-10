@@ -6,7 +6,7 @@ internal sealed record DownloadCleanupResult(int Completed, int NeedsReview, int
     public bool Incomplete => NeedsReview != 0 || FinalizationNeedsReview != 0 || FinalizationFailure is not null;
 }
 
-internal sealed class DownloadCleanupCycle(WorkStore store, ICompletionCleanupRelay relay, string? baseFolderId = null)
+internal sealed class DownloadCleanupCycle(WorkStore store, ICompletionCleanupRelay relay, string baseFolderId)
 {
     public async Task<DownloadCleanupResult> RunAsync(string taskId, bool finalize, CancellationToken token)
     {
@@ -18,9 +18,9 @@ internal sealed class DownloadCleanupCycle(WorkStore store, ICompletionCleanupRe
         {
             token.ThrowIfCancellationRequested();
             var target = DownloadRelayCleanup.ReadTarget(landing);
-            if (target.Scope != relay.Scope || (target.BaseFolderMarker is not null) != (baseFolderId is not null))
+            if (target.Scope != relay.Scope)
                 continue;
-            if (!target.CompletionMarker)
+            if (target.BaseFolderMarker is null)
             {
                 legacy++;
                 continue;

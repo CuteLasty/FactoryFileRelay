@@ -29,7 +29,7 @@ internal sealed class UploadCycle(WorkStore store, IUploadTransferRelay relay, T
             throw new InvalidOperationException("Pending upload batch differs from the configured task scope.");
 
         var results = new List<UploadCycleBatch>();
-        var publication = new UploadBatchPublication(store, relay, relay is IBaseFolderCompletionWriter);
+        var publication = new UploadBatchPublication(store, relay);
         foreach (var batch in pending)
         {
             var result = await PublishAsync(batch, resumed: true);

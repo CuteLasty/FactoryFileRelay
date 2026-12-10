@@ -216,9 +216,9 @@ public sealed class StateTests : IDisposable
     [InlineData("success", "Published", "Published", 1)]
     [InlineData("missing-hash", "BlockedByTransfer", "BlockedByTransfer", 0)]
     [InlineData("extra-file", "NeedsReview", "NeedsReview", 0)]
-    [InlineData("rename-lost", "NeedsReview", "Published", 1)]
-    [InlineData("rename-pending", "NeedsReview", "NeedsReview", 1)]
-    public void UploadPublication_GatesRenameAndRecoversWithoutResending(string scenario, string first, string resumed, int renames)
+    [InlineData("manifest-lost", "NeedsReview", "Published", 1)]
+    [InlineData("manifest-pending", "NeedsReview", "NeedsReview", 1)]
+    public void UploadPublication_GatesManifestAndRecoversWithoutResending(string scenario, string first, string resumed, int writes)
     {
         var root = directory.CreateSubdirectory("publish");
         var nested = root.CreateSubdirectory("nested");
@@ -231,15 +231,15 @@ public sealed class StateTests : IDisposable
         using (var state = StateSession.TryOpen(directory.FullName)!)
         {
             batchId = new UploadBatchPlanner(state.Store, new BatchClock()).Plan(task)!.BatchId;
-            relay.BeforeRename = () => Assert.Equal(WorkStatus.Pending,
+            relay.BeforeMarkerWrite = () => Assert.Equal(WorkStatus.Pending,
                 state.Store.Find(new(WorkOperation.Publication, task.TaskId, batchId, ""))!.Status);
             Assert.Equal(first, Publish(state.Store, relay, task, batchId).Status.ToString());
-            Assert.Equal(renames, relay.Renames);
+            Assert.Equal(writes, relay.MarkerWrites);
         }
 
         using var restarted = StateSession.TryOpen(directory.FullName)!;
         Assert.Equal(resumed, Publish(restarted.Store, relay, task, batchId).Status.ToString());
-        Assert.Equal(renames, relay.Renames);
+        Assert.Equal(writes, relay.MarkerWrites);
         Assert.Equal(2, relay.Copies.Count);
         Assert.Equal(resumed == "Published" ? 0 : 1, restarted.Store.PendingUploadBatches(task.TaskId).Count);
         Assert.Equal("second", File.ReadAllText(second));
@@ -249,7 +249,7 @@ public sealed class StateTests : IDisposable
     [InlineData("unchanged", "Eligible")]
     [InlineData("changed", "SourceChangedOrMissing")]
     [InlineData("missing", "SourceChangedOrMissing")]
-    [InlineData("rename-pending", "AwaitingPublication")]
+    [InlineData("manifest-pending", "AwaitingPublication")]
     public void CleanupAssessment_RequiresPublicationAndUnchangedSource(string scenario, string expected)
     {
         var root = directory.CreateSubdirectory("cleanup-photos");
@@ -261,7 +261,7 @@ public sealed class StateTests : IDisposable
         {
             batchId = new UploadBatchPlanner(state.Store, new BatchClock()).Plan(task)!.BatchId;
             var relay = new UploadRelay(root.FullName, scenario);
-            Assert.Equal(scenario == "rename-pending" ? BatchPublicationStatus.NeedsReview : BatchPublicationStatus.Published,
+            Assert.Equal(scenario == "manifest-pending" ? BatchPublicationStatus.NeedsReview : BatchPublicationStatus.Published,
                 Publish(state.Store, relay, task, batchId).Status);
         }
 
@@ -301,7 +301,7 @@ public sealed class StateTests : IDisposable
         var candidate = new DownloadCandidate("nested/photo.jpg", "file-id",
             scenario == "missing-checksum" ? null : fingerprint,
             scenario == "missing-checksum" ? IntegrityResult.Sha256Unavailable : IntegrityResult.Match);
-        var batch = new DownloadBatchPlan("123", "batch-id", [candidate]);
+        var batch = new DownloadBatchPlan("123", "batch-id", [candidate], true, BaseFolderMarker: MarkerIdentity(SingleMemberManifest));
         var key = new WorkKey(WorkOperation.Landing, "receive", batch.BatchId, candidate.RelativePath);
         string? saved;
         using (var state = StateSession.TryOpen(directory.FullName)!)
@@ -340,7 +340,7 @@ public sealed class StateTests : IDisposable
         var relay = new DownloadRelay(root.FullName, initialScenario);
         var candidate = new DownloadCandidate("nested/photo.jpg", "file-id",
             new FileFingerprint(3, "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"), IntegrityResult.Match);
-        var batch = new DownloadBatchPlan("123", "batch-id", [candidate]);
+        var batch = new DownloadBatchPlan("123", "batch-id", [candidate], true, BaseFolderMarker: MarkerIdentity(SingleMemberManifest));
         var key = new WorkKey(WorkOperation.Landing, "receive", batch.BatchId, candidate.RelativePath);
         string previous;
         using (var state = StateSession.TryOpen(directory.FullName)!)
@@ -387,7 +387,7 @@ public sealed class StateTests : IDisposable
         var relay = new DownloadRelay(root.FullName, scenario);
         var candidate = new DownloadCandidate("nested/photo.jpg", "file-id",
             new FileFingerprint(3, "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"), IntegrityResult.Match);
-        var batch = new DownloadBatchPlan("123", "batch-id", [candidate]);
+        var batch = new DownloadBatchPlan("123", "batch-id", [candidate], true, BaseFolderMarker: MarkerIdentity(SingleMemberManifest));
         var key = new WorkKey(WorkOperation.Landing, "receive", batch.BatchId, candidate.RelativePath);
 
         if (scenario is "moved-before-result" or "occupied-after-intent")
@@ -427,7 +427,8 @@ public sealed class StateTests : IDisposable
     }
 
     [Theory]
-    [InlineData("no-hash", "Skipped", 0)]
+    [InlineData("verified-collision", "Skipped", 0)]
+    [InlineData("no-hash", "NeedsReview", 0)]
     [InlineData("remote-replaced", "NeedsReview", 0)]
     [InlineData("directory-conflict", "NeedsReview", 0)]
     [InlineData("no-collision", "Delivered", 1)]
@@ -446,20 +447,20 @@ public sealed class StateTests : IDisposable
             new FileFingerprint(3, "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD");
         var candidate = new DownloadCandidate("nested/photo.jpg", "file-id", fingerprint,
             fingerprint is null ? IntegrityResult.Sha256Unavailable : IntegrityResult.Match);
-        var batch = new DownloadBatchPlan("123", "batch-id", [candidate]);
+        var batch = new DownloadBatchPlan("123", "batch-id", [candidate], true, BaseFolderMarker: MarkerIdentity(SingleMemberManifest));
         var key = new WorkKey(WorkOperation.Landing, "receive", batch.BatchId, candidate.RelativePath);
         using (var initial = StateSession.TryOpen(directory.FullName)!)
         {
             Assert.Equal(expected, Land(initial.Store, relay, batch, candidate, DownloadCollisionPolicy.Skip).Status.ToString());
             Assert.Equal(copies, relay.Copies);
-            if (scenario == "no-hash")
+            if (scenario == "verified-collision")
                 Assert.Equal(WorkStatus.Skipped, initial.Store.Find(key)!.Status);
         }
 
         if (scenario is "remote-replaced" or "no-hash")
             Assert.Equal("existing", File.ReadAllText(existing));
         using var reopened = StateSession.TryOpen(directory.FullName)!;
-        if (scenario == "no-hash")
+        if (scenario == "verified-collision")
         {
             File.Delete(existing);
             Assert.Equal(DownloadLandingStatus.Skipped, Land(reopened.Store, relay, batch, candidate).Status);
@@ -484,22 +485,23 @@ public sealed class StateTests : IDisposable
     {
         var landing = new WorkKey(WorkOperation.Landing, "receive", "123", "nested/photo.jpg");
         var cleanup = landing with { Operation = WorkOperation.Cleanup };
-        var relay = new CleanupRelay(scenario);
+        var relay = new CleanupRelay(scenario, directory.FullName);
         using (var state = StateSession.TryOpen(directory.FullName)!)
         {
             if (scenario == "skipped")
             {
-                var skip = new LandingSkipIntent(relay.Scope, directory.FullName, "batch-id", "file-id", landing.RelativePath);
+                var skip = new LandingSkipIntent(relay.Scope, directory.FullName, "batch-id", "file-id", landing.RelativePath, true, MarkerIdentity(SingleMemberManifest));
                 Assert.True(state.Store.TryRecordLandingSkip(landing, System.Text.Json.JsonSerializer.Serialize(skip)));
             }
             else
             {
                 var intent = new LandingIntent(relay.Scope, directory.FullName, "batch-id", "file-id", landing.RelativePath,
-                    "unused.tmp", new(3, new string('a', 64)));
+                    "unused.tmp", new(3, FileHash), CompletionMarker: true, BaseFolderMarker: MarkerIdentity(SingleMemberManifest));
                 Assert.True(state.Store.TryBegin(landing, System.Text.Json.JsonSerializer.Serialize(intent)));
                 if (scenario != "pending")
                     Assert.True(state.Store.TrySaveResult(landing, WorkStatus.Completed));
             }
+            RememberSingleMember(state.Store, relay);
             relay.BeforeDelete = () => Assert.Equal(WorkStatus.Pending, state.Store.Find(cleanup)!.Status);
             Assert.Equal(first, Clean(state.Store, relay, landing).ToString());
             Assert.Equal(deletes, relay.Deletes);
@@ -517,10 +519,11 @@ public sealed class StateTests : IDisposable
     {
         var landing = new WorkKey(WorkOperation.Landing, "receive", "123", "nested/photo.jpg");
         var cleanup = landing with { Operation = WorkOperation.Cleanup };
-        var relay = new CleanupRelay("skipped") { RejectWrite = true };
+        var relay = new CleanupRelay("skipped", directory.FullName) { RejectWrite = true };
         using var state = StateSession.TryOpen(directory.FullName)!;
-        var skip = new LandingSkipIntent(relay.Scope, directory.FullName, "batch-id", "file-id", landing.RelativePath);
+        var skip = new LandingSkipIntent(relay.Scope, directory.FullName, "batch-id", "file-id", landing.RelativePath, true, MarkerIdentity(SingleMemberManifest));
         Assert.True(state.Store.TryRecordLandingSkip(landing, System.Text.Json.JsonSerializer.Serialize(skip)));
+        RememberSingleMember(state.Store, relay);
         Assert.Equal(RelayCleanupStatus.NeedsReview, Clean(state.Store, relay, landing));
         Assert.Null(state.Store.Find(cleanup));
         relay.RejectWrite = false;
@@ -980,7 +983,7 @@ public sealed class StateTests : IDisposable
     public void DownloadCycle_ResumesPartialMarkerBatchOnlyAfterCleanupIsReconciled()
     {
         var relay = new CycleRelay(directory.CreateSubdirectory("partial-marker").FullName)
-            { UseMarker = true, BlockFirst = false };
+            { BlockFirst = false };
         var landed = new WorkKey(WorkOperation.Landing, "receive", "123", "second.jpg");
         using (var state = StateSession.TryOpen(directory.FullName)!)
         {
@@ -1045,7 +1048,7 @@ public sealed class StateTests : IDisposable
     }
 
     private static (int Completed, int NeedsReview) FinalizeBatch(WorkStore store, CycleRelay relay) =>
-        new DownloadCompletionCleanup(store, relay).RunAsync("receive", default).GetAwaiter().GetResult();
+        new DownloadCompletionCleanup(store, relay, "base-id").RunAsync("receive", default).GetAwaiter().GetResult();
 
     private static DownloadLandingResult LandSecond(WorkStore store, CycleRelay relay)
     {
@@ -1055,13 +1058,13 @@ public sealed class StateTests : IDisposable
         async Task<DownloadLandingResult> LandAsync()
         {
             var planner = new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, "receive"));
-            var batch = Assert.Single(await planner.DiscoverAsync(default));
+            var batch = Assert.Single(await planner.DiscoverBaseFolderAsync(default));
             var second = Assert.Single(batch.Files, file => file.RelativePath == "second.jpg");
             return await new DownloadLanding(store, relay).LandAsync("receive", batch, second, default);
         }
     }
 
-    private sealed class CycleRelay(string root) : ICompletionCleanupRelay, IDownloadCleanupRelay
+    private sealed class CycleRelay(string root) : ICompletionCleanupRelay, IBaseFolderCleanupRelay, IDownloadCleanupRelay
     {
         private const string Hash = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
         private static readonly byte[] Marker = BatchCompletion.Encode("123", "batch-id",
@@ -1069,7 +1072,6 @@ public sealed class StateTests : IDisposable
         public string Scope => "drive:relay/a";
         public string LocalRoot => root;
         public bool FailDiscovery { get; set; }
-        public bool UseMarker { get; init; }
         public bool BlockFirst { get; init; } = true;
         public bool ReplaceMarker { get; set; }
         public bool ReuseCleanedPath { get; set; }
@@ -1099,18 +1101,22 @@ public sealed class StateTests : IDisposable
                 ["sha256"] = Hash,
             };
             if (!recurse)
-                return Task.FromResult<IReadOnlyList<RcItem>>([new(UseMarker ? "123" : "123_done", 0, true, "batch-id", null)]);
+                return Task.FromResult<IReadOnlyList<RcItem>>(MarkerDeletes == 0 || ReplaceMarker
+                    ? [new("123", 0, true, "batch-id", null), new("123.txt", Marker.Length, false,
+                        ReplaceMarker ? "new-marker-id" : "marker-id", null)]
+                    : [new("123", 0, true, "batch-id", null)]);
             var entries = new List<RcItem>();
             if (!HideFirst)
                 entries.Add(new("first.jpg", 3, false, "first-id", hashes));
             if (Deletes == 0 || ReuseCleanedPath)
                 entries.Add(new("second.jpg", 3, false, ReuseCleanedPath ? "replacement-id" : "second-id", hashes));
-            if (UseMarker && (MarkerDeletes == 0 || ReplaceMarker))
-                entries.Add(new("done.txt", Marker.Length, false, ReplaceMarker ? "new-marker-id" : "marker-id", null));
             return Task.FromResult<IReadOnlyList<RcItem>>(entries);
         }
 
-        public Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token) => Task.FromResult(Marker);
+        public Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token) => Task.FromResult(Marker);
+
+        public Task<bool> VerifyBatchParentAsync(CompletionCleanupIntent intent, CancellationToken token) =>
+            Task.FromResult(intent.BaseFolderId == "base-id");
 
         public Task DeleteCompletionAsync(CompletionCleanupIntent intent, CancellationToken token)
         {
@@ -1122,7 +1128,7 @@ public sealed class StateTests : IDisposable
 
         public Task DeleteFileAsync(RelayCleanupTarget target, CancellationToken token)
         {
-            Assert.Equal(new RelayCleanupTarget(Scope, "123", "batch-id", "second.jpg", "second-id", true), target);
+            Assert.Equal(new RelayCleanupTarget(Scope, "123", "batch-id", "second.jpg", "second-id", true, MarkerIdentity(Marker)), target);
             Deletes++;
             throw new RcException("delete", RcFailure.OutcomeUnknown);
         }
@@ -1136,10 +1142,20 @@ public sealed class StateTests : IDisposable
         new DownloadRelayCleanup(store, relay).CleanAsync(landing.TaskId, landing.BatchId, landing.RelativePath, default)
             .GetAwaiter().GetResult();
 
-    private sealed class CleanupRelay(string scenario) : IDownloadCleanupRelay
+    private static readonly string FileHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("abc"u8));
+    private static readonly byte[] SingleMemberManifest = BatchCompletion.Encode("123", "batch-id", [new("nested/photo.jpg", 3, FileHash)]);
+    private static CompletionCleanupMarker MarkerIdentity(byte[] bytes) =>
+        new("marker-id", Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)));
+
+    private static void RememberSingleMember(WorkStore store, IDownloadStagingRelay relay) =>
+        new ReceiveManifestJournal(store, relay, "receive").Remember("123", "batch-id", "marker-id", SingleMemberManifest, baseFolder: true);
+
+    private sealed class CleanupRelay(string scenario, string root) : IDownloadCleanupRelay, IDownloadStagingRelay, IBaseFolderCompletionReader
     {
         private RcItem? file = new(scenario == "moved" ? "nested/other.jpg" : "nested/photo.jpg",
-            3, false, scenario == "replaced" ? "other-id" : "file-id", null);
+            3, false, scenario == "replaced" ? "other-id" : "file-id", new() { ["sha256"] = FileHash });
+        public string LocalRoot => root;
+        public Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token) => Task.FromResult(SingleMemberManifest);
         public string Scope => "drive:relay/a";
         public int Deletes { get; private set; }
         public Action? BeforeDelete { get; set; }
@@ -1148,7 +1164,7 @@ public sealed class StateTests : IDisposable
         public Task DeleteFileAsync(RelayCleanupTarget target, CancellationToken token)
         {
             BeforeDelete?.Invoke();
-            Assert.Equal(new RelayCleanupTarget(Scope, "123", "batch-id", "nested/photo.jpg", "file-id"), target);
+            Assert.Equal(new RelayCleanupTarget(Scope, "123", "batch-id", "nested/photo.jpg", "file-id", true, MarkerIdentity(SingleMemberManifest)), target);
             if (RejectWrite)
                 throw new CleanupWriteRejectedException();
             Deletes++;
@@ -1164,7 +1180,8 @@ public sealed class StateTests : IDisposable
         public Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken cancellationToken)
         {
             IReadOnlyList<RcItem> entries = recurse ? file is null ? [] : [file] :
-                [new("123_done", 0, true, scenario == "wrong-batch" ? "other-batch" : "batch-id", null)];
+                [new("123", 0, true, scenario == "wrong-batch" ? "other-batch" : "batch-id", null),
+                    new("123.txt", SingleMemberManifest.Length, false, "marker-id", null)];
             return Task.FromResult(entries);
         }
 
@@ -1187,7 +1204,7 @@ public sealed class StateTests : IDisposable
         var relay = new DownloadRelay(root.FullName, scenario);
         var candidate = new DownloadCandidate("nested/photo.jpg", "file-id",
             new FileFingerprint(3, "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"), IntegrityResult.Match);
-        var batch = new DownloadBatchPlan("123", "batch-id", [candidate]);
+        var batch = new DownloadBatchPlan("123", "batch-id", [candidate], true, BaseFolderMarker: MarkerIdentity(SingleMemberManifest));
         var key = new WorkKey(WorkOperation.Landing, "receive", batch.BatchId, candidate.RelativePath);
         string backup;
         using (var state = StateSession.TryOpen(directory.FullName)!)
@@ -1240,18 +1257,19 @@ public sealed class StateTests : IDisposable
         DownloadCandidate candidate) =>
         new DownloadStaging(store, relay).StageAsync("receive", batch, candidate, default).GetAwaiter().GetResult();
 
-    private sealed class DownloadRelay(string root, string scenario) : IDownloadStagingRelay
+    private sealed class DownloadRelay(string root, string scenario) : IDownloadStagingRelay, IBaseFolderCompletionReader
     {
         public string Scope => "drive:relay/a";
         public string LocalRoot => root;
         public int Copies { get; private set; }
         public Action? BeforeCopy { get; set; }
+        public Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token) => Task.FromResult(SingleMemberManifest);
 
         public Task CopyAsync(string source, string destination, bool upload, CancellationToken cancellationToken)
         {
             BeforeCopy?.Invoke();
             Assert.False(upload);
-            Assert.Equal("123_done/nested/photo.jpg", source);
+            Assert.Equal("123/nested/photo.jpg", source);
             Assert.EndsWith(".tmp", destination);
             Copies++;
             if (scenario != "lost-missing")
@@ -1267,7 +1285,7 @@ public sealed class StateTests : IDisposable
                 ? [new("nested/photo.jpg", 3, false, scenario == "remote-replaced" || (scenario == "remote-changed" && Copies > 0)
                     ? "other-id" : "file-id", scenario == "no-hash" ? null :
                     new() { ["sha256"] = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD" })]
-                : [new("123_done", 0, true, "batch-id", null)];
+                : [new("123", 0, true, "batch-id", null), new("123.txt", SingleMemberManifest.Length, false, "marker-id", null)];
             return Task.FromResult(result);
         }
 
@@ -1321,10 +1339,10 @@ public sealed class StateTests : IDisposable
 
     [Theory]
     [InlineData("success", "Published", "NoCandidates", 1)]
-    [InlineData("rename-lost", "NeedsReview", "NoCandidates", 1)]
+    [InlineData("manifest-lost", "NeedsReview", "NoCandidates", 1)]
     [InlineData("missing-hash", "BlockedByTransfer", "Deferred", 0)]
     public void UploadCycle_PlansPublishesAndRecoversWithoutDuplicateWrites(string scenario,
-        string firstStatus, string resumedPlanning, int renames)
+        string firstStatus, string resumedPlanning, int writes)
     {
         var root = directory.CreateSubdirectory("upload-cycle");
         var nested = root.CreateSubdirectory("nested");
@@ -1353,7 +1371,7 @@ public sealed class StateTests : IDisposable
         var resumed = RunUploadCycle(reopened.Store, relay, clock, task);
         Assert.Equal(resumedPlanning, resumed.Planning.ToString());
         Assert.Equal(2, relay.Copies.Count);
-        Assert.Equal(renames, relay.Renames);
+        Assert.Equal(writes, relay.MarkerWrites);
         if (scenario == "success")
             Assert.Empty(resumed.Batches);
         else
@@ -1364,7 +1382,7 @@ public sealed class StateTests : IDisposable
         }
         if (scenario == "missing-hash")
             Assert.Null(reopened.Store.Find(new(WorkOperation.Upload, task.TaskId, "", "new.jpg")));
-        Assert.Equal(scenario == "rename-lost" ? 2 : 0, resumed.PublishedFiles);
+        Assert.Equal(scenario == "manifest-lost" ? 2 : 0, resumed.PublishedFiles);
         Assert.True(File.Exists(Path.Combine(nested.FullName, "second.jpg")));
     }
 
@@ -1373,7 +1391,7 @@ public sealed class StateTests : IDisposable
     {
         var root = directory.CreateSubdirectory("source-cleanup");
         var task = new ScanTask { TaskId = "product", SourceRoot = root.FullName, DriveFolder = "drive:relay/a" };
-        var relay = new MarkerRelay(root.FullName) { LoseWriteResponse = false };
+        var relay = new UploadRelay(root.FullName, "success");
         var clock = new BatchClock();
         string[] members = ["moved.jpg", "already-deleted.jpg", "changed.jpg", "unchanged.jpg"];
         foreach (var member in members)
@@ -1495,48 +1513,11 @@ public sealed class StateTests : IDisposable
             TextWriter.Null, TextWriter.Null));
     }
 
-    private static UploadCycleResult RunUploadCycle(WorkStore store, IUploadPublicationRelay relay, TimeProvider clock,
+    private static UploadCycleResult RunUploadCycle(WorkStore store, IBaseFolderCompletionWriter relay, TimeProvider clock,
         ScanTask task) => new UploadCycle(store, relay, clock).RunAsync(task, default).GetAwaiter().GetResult();
 
-    private static BatchPublicationResult Publish(WorkStore store, IUploadPublicationRelay relay, ScanTask task, string batchId,
-        bool baseFolderMarker = false) =>
-        new UploadBatchPublication(store, relay, baseFolderMarker).PublishAsync(task, batchId, default).GetAwaiter().GetResult();
-
-    [Fact]
-    public async Task CompletionMarker_RecoversLostWriteAndWaitsForCompleteManifest()
-    {
-        var root = directory.CreateSubdirectory("marker");
-        File.WriteAllText(Path.Combine(root.FullName, "photo.jpg"), "synthetic");
-        var relay = new MarkerRelay(root.FullName);
-        var task = new ScanTask { TaskId = "product", SourceRoot = root.FullName, DriveFolder = relay.Scope };
-        var clock = new BatchClock();
-        using (var initial = StateSession.TryOpen(directory.FullName)!)
-        {
-            var result = RunUploadCycle(initial.Store, relay, clock, task);
-            Assert.Equal(BatchPublicationStatus.NeedsReview, Assert.Single(result.Batches).Publication!.Status);
-            Assert.Equal(1, relay.Writes);
-        }
-
-        using (var restarted = StateSession.TryOpen(directory.FullName)!)
-        {
-            var recovered = RunUploadCycle(restarted.Store, relay, clock, task);
-            Assert.Equal(1, recovered.PublishedFiles);
-            Assert.Equal(9m, recovered.PublishedBytes);
-        }
-        Assert.Equal(1, relay.Writes);
-        Assert.Equal(0, relay.Renames);
-        Assert.Single(relay.Copies);
-        var planner = new DownloadBatchPlanner(relay);
-        relay.HideMember = true;
-        Assert.Empty(await planner.DiscoverAsync(default));
-        relay.HideMember = false;
-        relay.PartialMarker = true;
-        Assert.Empty(await planner.DiscoverAsync(default));
-        relay.PartialMarker = false;
-        var received = Assert.Single(await planner.DiscoverAsync(default));
-        Assert.True(received.CompletionMarker);
-        Assert.Equal("photo.jpg", Assert.Single(received.Files).RelativePath);
-    }
+    private static BatchPublicationResult Publish(WorkStore store, IBaseFolderCompletionWriter relay, ScanTask task, string batchId) =>
+        new UploadBatchPublication(store, relay).PublishAsync(task, batchId, default).GetAwaiter().GetResult();
 
     [Fact]
     public void BaseFolderPublication_RecoversFromSavedLayoutWithoutRepeatingTheWrite()
@@ -1551,10 +1532,10 @@ public sealed class StateTests : IDisposable
             batch = new UploadBatchPlanner(initial.Store, new BatchClock()).Plan(task)!.BatchId;
             relay.MarkerName = batch + ".txt";
             relay.Duplicate = true;
-            Assert.Equal(BatchPublicationStatus.NeedsReview, Publish(initial.Store, relay, task, batch, baseFolderMarker: true).Status);
+            Assert.Equal(BatchPublicationStatus.NeedsReview, Publish(initial.Store, relay, task, batch).Status);
             Assert.Equal(0, relay.Writes);
             relay.Duplicate = false;
-            Assert.Equal(BatchPublicationStatus.NeedsReview, Publish(initial.Store, relay, task, batch, baseFolderMarker: true).Status);
+            Assert.Equal(BatchPublicationStatus.NeedsReview, Publish(initial.Store, relay, task, batch).Status);
         }
 
         using var restarted = StateSession.TryOpen(directory.FullName)!;
@@ -1566,7 +1547,7 @@ public sealed class StateTests : IDisposable
         relay.ReplaceDuringRead = false;
         Assert.Equal(BatchPublicationStatus.Published, Publish(restarted.Store, relay, task, batch).Status);
         Assert.Equal(1, relay.Writes);
-        Assert.Equal(0, relay.Renames);
+        Assert.Equal(0, relay.MarkerWrites);
         Assert.Single(relay.Copies);
     }
 
@@ -1748,7 +1729,6 @@ public sealed class StateTests : IDisposable
         public int MemberDeletes { get; private set; }
         public int MarkerDeletes { get; private set; }
 
-        public Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token) => throw new NotSupportedException();
 
         public Task<bool> VerifyBatchParentAsync(CompletionCleanupIntent intent, CancellationToken token) =>
             Task.FromResult(intent.BaseFolderId == "base-id");
@@ -1770,7 +1750,7 @@ public sealed class StateTests : IDisposable
             return Task.CompletedTask;
         }
 
-        public Task WriteBaseCompletionAsync(string batch, byte[] contents, CancellationToken token)
+        public override Task WriteBaseCompletionAsync(string batch, byte[] contents, CancellationToken token)
         {
             Assert.Equal(MarkerName, batch + ".txt");
             Writes++;
@@ -1778,7 +1758,7 @@ public sealed class StateTests : IDisposable
             return Task.FromException(new RcException("operations/copyfile", RcFailure.OutcomeUnknown));
         }
 
-        public Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token)
+        public override Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token)
         {
             if (RejectRead)
                 throw new RcException("operations/copyfile", RcFailure.Rejected);
@@ -1803,45 +1783,15 @@ public sealed class StateTests : IDisposable
         }
     }
 
-    private sealed class MarkerRelay(string root) : UploadRelay(root, "success"), IBatchCompletionWriter
-    {
-        private byte[]? marker;
-        public int Writes { get; private set; }
-        public bool LoseWriteResponse { get; init; } = true;
-        public bool HideMember { get; set; }
-        public bool PartialMarker { get; set; }
-
-        public Task WriteCompletionAsync(string batch, byte[] contents, CancellationToken token)
-        {
-            Writes++;
-            marker = contents;
-            return LoseWriteResponse
-                ? Task.FromException(new RcException("operations/copyfile", RcFailure.OutcomeUnknown))
-                : Task.CompletedTask;
-        }
-
-        public Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token) =>
-            Task.FromResult(PartialMarker ? "{"u8.ToArray() : marker!);
-
-        public override async Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken token)
-        {
-            var items = await base.ListPublicationAsync(directory, recurse, token);
-            if (!recurse || marker is null)
-                return items;
-            var done = new RcItem("done.txt", PartialMarker ? 1 : marker.Length, false, "marker-id", null);
-            return HideMember ? [done] : [.. items, done];
-        }
-    }
-
-    private class UploadRelay(string root, string scenario) : IUploadPublicationRelay
+    private class UploadRelay(string root, string scenario) : IBaseFolderCompletionWriter
     {
         private readonly List<RcItem> items = [];
         private string? batch;
         public List<string> Copies { get; } = [];
         public string Scope => "drive:relay/a";
         public string SourceRoot => root;
-        public int Renames { get; private set; }
-        public Action? BeforeRename { get; set; }
+        public int MarkerWrites { get; private set; }
+        public Action? BeforeMarkerWrite { get; set; }
 
         public Task CopyAsync(string source, string destination, bool upload, CancellationToken cancellationToken)
         {
@@ -1868,22 +1818,26 @@ public sealed class StateTests : IDisposable
             return Task.CompletedTask;
         }
 
-        public Task RenameBatchAsync(string batchId, string directoryId, CancellationToken token)
+        private byte[]? manifest;
+        public virtual Task WriteBaseCompletionAsync(string batchId, byte[] contents, CancellationToken token)
         {
-            BeforeRename?.Invoke();
+            BeforeMarkerWrite?.Invoke();
             Assert.Equal(batchId, batch);
-            Assert.Equal("batch-id", directoryId);
-            Renames++;
-            if (scenario != "rename-pending")
-                batch += "_done";
-            if (scenario is "rename-lost" or "rename-pending")
-                throw new RcException("rename", RcFailure.OutcomeUnknown);
+            MarkerWrites++;
+            if (scenario != "manifest-pending")
+                manifest = contents;
+            if (scenario is "manifest-lost" or "manifest-pending")
+                throw new RcException("operations/copyfile", RcFailure.OutcomeUnknown);
             return Task.CompletedTask;
         }
 
+        public virtual Task<byte[]> ReadBaseCompletionAsync(string batchId, CancellationToken token) => Task.FromResult(manifest!);
+
         public virtual Task<IReadOnlyList<RcItem>> ListPublicationAsync(string directory, bool recurse, CancellationToken cancellationToken)
         {
-            IReadOnlyList<RcItem> result = recurse ? items : batch is null ? [] : [new(batch, -1, true, "batch-id", null)];
+            IReadOnlyList<RcItem> result = recurse ? items : batch is null ? [] : manifest is null
+                ? [new(batch, -1, true, "batch-id", null)]
+                : [new(batch, -1, true, "batch-id", null), new(batch + ".txt", manifest.Length, false, "marker-id", null)];
             return Task.FromResult(result);
         }
 
@@ -1898,8 +1852,13 @@ public sealed class StateTests : IDisposable
         public override DateTimeOffset GetUtcNow() => now;
     }
 
-    private sealed class PublicationRelay(string batch, string hash) : IRelayFiles
+    private sealed class PublicationRelay(string batch, string hash) : IBaseFolderCompletionWriter
     {
+        private readonly byte[] manifest = BatchCompletion.Encode(batch, "original-id", [new("photo.jpg", 42, hash)]);
+        public string Scope => "drive:relay/a";
+        public string SourceRoot => "";
+        public Task<byte[]> ReadBaseCompletionAsync(string id, CancellationToken token) => Task.FromResult(manifest);
+        public Task WriteBaseCompletionAsync(string id, byte[] contents, CancellationToken token) => throw new NotSupportedException();
         public int Reads { get; private set; }
         public bool FailRead { get; set; }
 
@@ -1910,7 +1869,7 @@ public sealed class StateTests : IDisposable
                 throw new RcException("operations/list", RcFailure.Unavailable);
             IReadOnlyList<RcItem> items = recurse
                 ? [new("photo.jpg", 42, false, "file-id", new() { ["sha256"] = hash })]
-                : [new(batch + "_done", -1, true, "original-id", null)];
+                : [new(batch, -1, true, "original-id", null), new(batch + ".txt", manifest.Length, false, "marker-id", null)];
             return Task.FromResult(items);
         }
 

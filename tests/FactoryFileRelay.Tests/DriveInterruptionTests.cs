@@ -293,7 +293,7 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
     private static DownloadCycleResult RunReceive(string statePath, RcloneDownloadRelay relay, string taskId, CancellationToken token)
     {
         using var state = StateSession.TryOpen(statePath)!;
-        return new DownloadCycle(state.Store, relay, baseFolderManifest: true).RunAsync(taskId, DownloadCollisionPolicy.Rename, token)
+        return new DownloadCycle(state.Store, relay).RunAsync(taskId, DownloadCollisionPolicy.Rename, token)
             .GetAwaiter().GetResult();
     }
 
@@ -432,7 +432,7 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
 
     [IsolatedDriveTheory]
     [InlineData(Member, true)]
-    [InlineData(BatchCompletion.Name, true)]
+    [InlineData("manifest", true)]
     [InlineData(Member, false)]
     public async Task InterruptedRcWriteUsesSavedIntentAcrossRestart(string interruptedFile, bool applyWrite)
     {
@@ -553,7 +553,7 @@ public sealed class DriveInterruptionTests(ITestOutputHelper output)
         return result;
     }
 
-    private static bool IsInterruptedPath(string path, string? member) => member == BatchCompletion.Name
+    private static bool IsInterruptedPath(string path, string? member) => member == "manifest"
         ? path.EndsWith(".txt", StringComparison.Ordinal) && !path.Contains('/')
         : path.EndsWith("/" + member, StringComparison.Ordinal);
 

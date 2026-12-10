@@ -45,7 +45,7 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IRelayFiles relay)
             string.IsNullOrWhiteSpace(target.DirectoryId) || string.IsNullOrWhiteSpace(target.ObjectId) ||
             target.RelativePath != relativePath)
             throw new InvalidOperationException("Cleanup scope or identity differs from the landing record.");
-        if (target.CompletionMarker && BatchCompletion.IsReservedPath(relativePath))
+        if (target.BaseFolderMarker is null)
             return RelayCleanupStatus.NeedsReview;
 
         var key = landingKey with { Operation = WorkOperation.Cleanup };
@@ -94,12 +94,12 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IRelayFiles relay)
     private async Task<TargetObservation> ObserveAsync(string taskId, RelayCleanupTarget target,
         bool requireCompleteManifest, CancellationToken token)
     {
-        var name = target.CompletionMarker ? target.BatchId : target.BatchId + "_done";
+        var name = target.BatchId;
         var roots = await relay.ListPublicationAsync("", false, token);
         if (!IsSameBatch(roots, target, name))
             return TargetObservation.Ambiguous;
         var entries = await relay.ListPublicationAsync(name, true, token);
-        if (target.CompletionMarker && !await VerifyManifestAsync(taskId, target, roots, entries, requireCompleteManifest, token))
+        if (!await VerifyManifestAsync(taskId, target, roots, entries, requireCompleteManifest, token))
             return TargetObservation.Ambiguous;
         var matches = entries.Where(item => item.ID == target.ObjectId ||
             item.Path.Equals(target.RelativePath, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -119,21 +119,10 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IRelayFiles relay)
     private async Task<bool> VerifyManifestAsync(string taskId, RelayCleanupTarget target,
         IReadOnlyList<RcItem> roots, IReadOnlyList<RcItem> entries, bool requireCompleteManifest, CancellationToken token)
     {
-        var baseFolder = target.BaseFolderMarker is not null;
-        if (baseFolder)
-        {
-            if (relay is not IBaseFolderCompletionReader baseReader || relay is not IDownloadStagingRelay baseStaging ||
-                FindBaseMarker(roots, target) is not { } baseMarker ||
-                entries.Any(item => item.ID == baseMarker.ID || BatchCompletion.IsReservedPath(item.Path)))
-                return false;
-            return await MatchManifestAsync(baseStaging, baseMarker, baseReader.ReadBaseCompletionAsync);
-        }
-        if (relay is not IDownloadStagingRelay staging || relay is not IBatchCompletionReader reader ||
-            BatchCompletion.FindMarker(entries) is not { } marker ||
-            entries.Count(item => item.ID == marker.ID) != 1)
+        if (relay is not IBaseFolderCompletionReader reader || relay is not IDownloadStagingRelay staging ||
+            FindBaseMarker(roots, target) is not { } marker || entries.Any(item => item.ID == marker.ID))
             return false;
-
-        return await MatchManifestAsync(staging, marker, reader.ReadCompletionAsync);
+        return await MatchManifestAsync(staging, marker, reader.ReadBaseCompletionAsync);
 
         async Task<bool> MatchManifestAsync(IDownloadStagingRelay manifestRelay, RcItem manifestMarker,
             Func<string, CancellationToken, Task<byte[]>> read)
@@ -146,12 +135,12 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IRelayFiles relay)
                     (target.BaseFolderMarker is { } identity &&
                         !Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).Equals(identity.Sha256,
                             StringComparison.OrdinalIgnoreCase)) ||
-                    !journal.HasIdentity(target.BatchId, target.DirectoryId, manifestMarker.ID!, data, baseFolder))
+                    !journal.HasIdentity(target.BatchId, target.DirectoryId, manifestMarker.ID!, data, baseFolder: true))
                     return false;
                 var manifest = BatchCompletion.Decode(data, target.BatchId, target.DirectoryId);
                 return manifest.Members.Any(member => member.Path == target.RelativePath) &&
                     (!requireCompleteManifest || journal.Matches(
-                        target.BatchId, target.DirectoryId, manifestMarker.ID!, data, manifest, entries, baseFolder));
+                        target.BatchId, target.DirectoryId, manifestMarker.ID!, data, manifest, entries, baseFolder: true));
             }
             catch (InvalidDataException)
             {
@@ -173,8 +162,7 @@ internal sealed class DownloadRelayCleanup(WorkStore store, IRelayFiles relay)
     internal static bool IsSameBatch(IReadOnlyList<RcItem> entries, RelayCleanupTarget target, string name)
     {
         var relevant = entries.Where(item => item.ID == target.DirectoryId ||
-            item.Path.Equals(name, StringComparison.OrdinalIgnoreCase) ||
-            item.Path.Equals(target.CompletionMarker ? target.BatchId + "_done" : target.BatchId, StringComparison.OrdinalIgnoreCase)).ToArray();
+            item.Path.Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray();
         return relevant is [{ IsDir: true } directory] && directory.Path == name && directory.ID == target.DirectoryId;
     }
 

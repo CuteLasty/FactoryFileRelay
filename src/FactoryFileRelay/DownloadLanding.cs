@@ -92,7 +92,7 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
             if (rename is not null &&
                 !await new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, taskId))
                     .VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token,
-                    completionMarker: batch.CompletionMarker, baseFolderMarker: batch.BaseFolderMarker))
+                    baseFolderMarker: batch.BaseFolderMarker))
                 return new(DownloadLandingStatus.NeedsReview);
             token.ThrowIfCancellationRequested();
             if (rename is null && !store.TryBegin(renameKey, final))
@@ -123,7 +123,7 @@ internal sealed class DownloadLanding(WorkStore store, IDownloadStagingRelay rel
             return new(DownloadLandingStatus.NeedsReview);
         if (!await new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, key.TaskId))
             .VerifyCandidateAsync(batch.BatchId, batch.DirectoryId,
-                candidate, token, requireFingerprint: false, completionMarker: batch.CompletionMarker,
+                candidate, token, requireFingerprint: false,
                 baseFolderMarker: batch.BaseFolderMarker) || !IsOrdinaryDestination(destination))
             return new(DownloadLandingStatus.NeedsReview);
 

@@ -62,7 +62,7 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
 
         var planner = new DownloadBatchPlanner(relay, new ReceiveManifestJournal(store, relay, taskId));
         if (!await planner.VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token,
-                completionMarker: batch.CompletionMarker, baseFolderMarker: batch.BaseFolderMarker))
+                baseFolderMarker: batch.BaseFolderMarker))
             return new(DownloadStagingStatus.RemoteChanged);
         VerifyLocalRoot(root);
         var copy = existing is null;
@@ -111,7 +111,7 @@ internal sealed class DownloadStaging(WorkStore store, IDownloadStagingRelay rel
         if (actual.Size != fingerprint.Size || !string.Equals(actual.Sha256, fingerprint.Sha256, StringComparison.OrdinalIgnoreCase))
             return new(DownloadStagingStatus.IntegrityFailed);
         if (!await planner.VerifyCandidateAsync(batch.BatchId, batch.DirectoryId, candidate, token,
-                completionMarker: batch.CompletionMarker, baseFolderMarker: batch.BaseFolderMarker))
+                baseFolderMarker: batch.BaseFolderMarker))
             return new(DownloadStagingStatus.RemoteChanged);
         return new(DownloadStagingStatus.Verified, temporaryPath);
     }

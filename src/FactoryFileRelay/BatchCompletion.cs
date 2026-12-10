@@ -3,16 +3,6 @@ using System.Text.RegularExpressions;
 
 namespace FactoryFileRelay;
 
-internal interface IBatchCompletionReader
-{
-    Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token);
-}
-
-internal interface IBatchCompletionWriter : IUploadTransferRelay, IBatchCompletionReader
-{
-    Task WriteCompletionAsync(string batch, byte[] contents, CancellationToken token);
-}
-
 internal interface IBaseFolderCompletionReader
 {
     Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token);
@@ -25,19 +15,16 @@ internal interface IBaseFolderCompletionWriter : IUploadTransferRelay, IBaseFold
 
 internal sealed record BatchCompletion(int Version, string BatchId, PublicationMember[] Members)
 {
-    public const string Name = "done.txt";
     public const int MaxBytes = 1_048_576;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public static bool IsBatchId(string path) => Regex.IsMatch(path, @"\A[0-9]+\z");
-    public static bool IsMarker(string path) => path.Equals(Name, StringComparison.OrdinalIgnoreCase);
-    public static bool IsReservedPath(string path) => IsMarker(path) || path.StartsWith(Name + "/", StringComparison.OrdinalIgnoreCase);
+    public static string FileName(string batch) => IsBatchId(batch) ? batch + ".txt"
+        : throw new ArgumentException("Invalid completion batch.", nameof(batch));
 
     public static byte[] Encode(string batch, string directoryId, IReadOnlyList<PublicationMember> members)
     {
         PublicationReconciler.ValidateManifest(batch, directoryId, members);
-        if (members.Any(member => IsReservedPath(member.Path)))
-            throw new InvalidDataException("The root completion filename is reserved.");
         var data = JsonSerializer.SerializeToUtf8Bytes(new BatchCompletion(1, batch,
             members.OrderBy(member => member.Path, StringComparer.Ordinal).ToArray()), Json);
         if (data.Length > MaxBytes)
@@ -65,7 +52,7 @@ internal sealed record BatchCompletion(int Version, string BatchId, PublicationM
 
     public static bool Matches(IReadOnlyList<PublicationMember> members, IReadOnlyList<RcItem> entries)
     {
-        var files = entries.Where(entry => !entry.IsDir && !IsMarker(entry.Path)).ToArray();
+        var files = entries.Where(entry => !entry.IsDir).ToArray();
         if (files.Length != members.Count || files.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Length)
             return false;
         var byPath = files.ToDictionary(file => file.Path, StringComparer.Ordinal);
@@ -73,8 +60,4 @@ internal sealed record BatchCompletion(int Version, string BatchId, PublicationM
             TransferIntegrity.Compare(new FileFingerprint(member.Size, member.Sha256), file.Size, file.Hashes) == IntegrityResult.Match);
     }
 
-    public static RcItem? FindMarker(IReadOnlyList<RcItem> entries) =>
-        entries.Where(item => IsMarker(item.Path)).ToArray() is
-            [{ IsDir: false, Path: Name, Size: > 0 and <= MaxBytes } item] && !string.IsNullOrWhiteSpace(item.ID)
-            ? item : null;
 }

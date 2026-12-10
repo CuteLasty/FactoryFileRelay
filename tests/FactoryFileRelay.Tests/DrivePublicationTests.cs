@@ -20,7 +20,7 @@ public sealed class IsolatedDriveFactAttribute : FactAttribute
 public sealed class DrivePublicationTests(ITestOutputHelper output)
 {
     [IsolatedDriveFact]
-    public async Task LostRenameResponseRecoversFromSqlite()
+    public async Task LostManifestResponseRecoversFromSqlite()
     {
         var root = Required("FFR_DRIVE_TEST_ROOT");
         var endpoint = new Uri(Required("FFR_DRIVE_TEST_RC_URL"));
@@ -35,17 +35,18 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
             Convert.ToBase64String(Encoding.UTF8.GetBytes($"{user}:{password}")));
         var batch = $"{DateTime.UtcNow:yyyyMMddHHmmssfffffff}{RandomNumberGenerator.GetInt32(100000, 1000000)}";
-        var published = batch + "_done";
+        var published = batch + ".txt";
         const string file = "synthetic.bin";
         const string member = "nested/" + file;
         var payload = Encoding.UTF8.GetBytes("FactoryFileRelay isolated recovery fixture");
         var hash = Convert.ToHexString(SHA256.HashData(payload));
-        var reconciler = new PublicationReconciler(rc);
         var initialRoots = await rc.ListPublicationAsync("", false, default);
         Assert.DoesNotContain(initialRoots, entry => entry.Path == batch || entry.Path == published);
         output.WriteLine($"Isolated test batch: {batch}");
 
         var fixture = Directory.CreateTempSubdirectory("ffr-drive-");
+        using var writer = new RcloneUploadRelay(endpoint, user, password, root, fixture.FullName);
+        var reconciler = new PublicationReconciler(writer);
         try
         {
             await File.WriteAllBytesAsync(Path.Combine(fixture.FullName, file), payload);
@@ -59,11 +60,10 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                 Assert.True(journal.TryPrepare("drive-test", batch, original.ID!, [new(member, payload.Length, hash)]));
             }
 
-            var separator = root.EndsWith(':') ? "" : "/";
             await Assert.ThrowsAsync<IOException>(async () =>
             {
-                await Call("sync/move", new { srcFs = $"{root}{separator}{batch}", dstFs = $"{root}{separator}{published}" });
-                throw new IOException("Injected lost response after RC completed the rename.");
+                await writer.WriteBaseCompletionAsync(batch, BatchCompletion.Encode(batch, original.ID!, [new(member, payload.Length, hash)]), default);
+                throw new IOException("Injected lost response after RC wrote the completion manifest.");
             });
 
             Assert.Equal(PublicationObservation.Published, Recover(fixture.FullName, root, batch, reconciler));
@@ -71,9 +71,10 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
                 Assert.Equal(WorkStatus.Completed,
                     state.Store.Find(new(WorkOperation.Publication, "drive-test", batch, ""))!.Status);
 
-            await Call("operations/deletefile", new { fs = root, remote = $"{published}/{member}" });
-            await Call("operations/rmdir", new { fs = root, remote = $"{published}/nested" });
-            await Call("operations/rmdir", new { fs = root, remote = published });
+            await Call("operations/deletefile", new { fs = root, remote = $"{batch}/{member}" });
+            await Call("operations/rmdir", new { fs = root, remote = $"{batch}/nested" });
+            await Call("operations/rmdir", new { fs = root, remote = batch });
+            await Call("operations/deletefile", new { fs = root, remote = published });
             var after = await rc.ListPublicationAsync("", false, default);
             Assert.DoesNotContain(after, entry => entry.Path == batch || entry.Path == published);
         }
@@ -99,7 +100,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
         var container = "ffr-download-" + Guid.NewGuid().ToString("N");
         var scope = root + (root.EndsWith(':') ? "" : "/") + container;
         const string path = "nested/synthetic.bin";
-        const string remotePath = "123_done/" + path;
+        const string remotePath = "123/" + path;
         var payload = Encoding.UTF8.GetBytes("FactoryFileRelay synthetic download validation");
         var fixture = Directory.CreateTempSubdirectory("ffr-download-");
         try
@@ -121,7 +122,11 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             {
                 srcFs = fixture.FullName, srcRemote = "fixture.bin", dstFs = root, dstRemote = $"{container}/{remotePath}",
             });
-            var batch = Assert.Single(await new DownloadBatchPlanner(relay).DiscoverAsync(default));
+            var listed = Assert.Single(await relay.ListPublicationAsync("", false, default));
+            using var publisher = new RcloneUploadRelay(endpoint, user, password, scope, fixture.FullName);
+            await publisher.WriteBaseCompletionAsync("123", BatchCompletion.Encode("123", listed.ID!,
+                [new(path, payload.Length, Convert.ToHexString(SHA256.HashData(payload)))]), default);
+            var batch = Assert.Single(await new DownloadBatchPlanner(relay).DiscoverBaseFolderAsync(default));
             var candidate = Assert.Single(batch.Files);
             Assert.Equal(path, candidate.RelativePath);
             using var stdout = new StringWriter();
@@ -138,10 +143,11 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             Assert.Empty(Directory.GetFiles(incoming.FullName, "*.tmp", SearchOption.AllDirectories));
             using (var state = StateSession.TryOpen(stateDirectory.FullName)!)
                 Assert.Equal(WorkStatus.Completed, state.Store.Find(new(WorkOperation.Landing, "drive-test", batch.BatchId, path))!.Status);
-            Assert.Equal(candidate.ObjectId, Assert.Single((await new DownloadBatchPlanner(relay).DiscoverAsync(default)).Single().Files).ObjectId);
+            Assert.Equal(candidate.ObjectId, Assert.Single((await new DownloadBatchPlanner(relay).DiscoverBaseFolderAsync(default)).Single().Files).ObjectId);
 
             await Call("operations/deletefile", new { fs = root, remote = $"{container}/{remotePath}" });
-            foreach (var directory in new[] { $"{container}/123_done/nested", $"{container}/123_done", container })
+            await Call("operations/deletefile", new { fs = root, remote = $"{container}/123.txt" });
+            foreach (var directory in new[] { $"{container}/123/nested", $"{container}/123", container })
                 await Call("operations/rmdir", new { fs = root, remote = directory });
 
             async Task Call(string operation, object arguments)
@@ -351,7 +357,7 @@ public sealed class DrivePublicationTests(ITestOutputHelper output)
             Assert.Equal(0, CliApplication.Run(["download-once", endpoint.AbsoluteUri, scope, "drive-receive-test",
                 incoming.FullName, receivingState.FullName], TextWriter.Null, TextWriter.Null));
             Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(incoming.FullName, member)));
-            Assert.False(File.Exists(Path.Combine(incoming.FullName, "done.txt")));
+            Assert.False(File.Exists(Path.Combine(incoming.FullName, batch + ".txt")));
 
             var useCleanupCli = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN")) ||
                 !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FFR_DRIVE_ACCESS_TOKEN_FILE"));

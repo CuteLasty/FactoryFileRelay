@@ -336,7 +336,7 @@ public sealed class DriveEndToEndTests(ITestOutputHelper output)
                 File.WriteAllText(tokenPath, "invalid-fixture-token");
                 using var relay = new RcloneDownloadRelay(endpoint, user, password, $"{scope}/{task}",
                     Path.Combine(fixture.FullName, $"in-{task}"), trash: cleanup);
-                var cycle = new DownloadCleanupCycle(state.Store, relay, folderIds[task]);
+                var cycle = new DownloadCleanupCycle(state.Store, relay, folderIds[task]!);
                 var landing = Assert.Single(state.Store.LandingsAwaitingCleanup(task));
                 var cleanupKey = landing.Key with { Operation = WorkOperation.Cleanup };
                 var rejected = cycle.RunAsync(task, finalize: true, token).GetAwaiter().GetResult();

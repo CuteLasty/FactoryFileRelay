@@ -1,6 +1,6 @@
 namespace FactoryFileRelay;
 
-internal sealed class RcloneUploadRelay : IBatchCompletionWriter, IBaseFolderCompletionWriter, IDisposable
+internal sealed class RcloneUploadRelay : IBaseFolderCompletionWriter, IDisposable
 {
     private readonly RcloneRc rc;
 
@@ -17,12 +17,10 @@ internal sealed class RcloneUploadRelay : IBatchCompletionWriter, IBaseFolderCom
 
     public string Scope { get; }
     public string SourceRoot { get; }
-    public Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token) => rc.ReadCompletionAsync(batch, token);
-    public Task WriteCompletionAsync(string batch, byte[] contents, CancellationToken token) => rc.WriteCompletionAsync(batch, contents, token);
     public Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token) =>
-        rc.ReadCompletionAsync(batch, token, atBaseFolder: true);
+        rc.ReadCompletionAsync(batch, token);
     public Task WriteBaseCompletionAsync(string batch, byte[] contents, CancellationToken token) =>
-        rc.WriteCompletionAsync(batch, contents, token, atBaseFolder: true);
+        rc.WriteCompletionAsync(batch, contents, token);
 
     public Task<RcCapabilities> ProbeAsync(CancellationToken token) => rc.ProbeAsync(token);
     public Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken token) => rc.ListAsync(directory, token);

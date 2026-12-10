@@ -1,7 +1,6 @@
 namespace FactoryFileRelay;
 
-internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IDownloadCleanupRelay, IBatchCompletionReader,
-    IBaseFolderCompletionReader, ICompletionCleanupRelay, IBaseFolderCleanupRelay, IDisposable
+internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IDownloadCleanupRelay, IBaseFolderCompletionReader, ICompletionCleanupRelay, IBaseFolderCleanupRelay, IDisposable
 {
     private readonly RcloneRc rc;
     private readonly DriveConditionalTrash? trash;
@@ -20,9 +19,8 @@ internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IDownloadClea
 
     public string Scope { get; }
     public string LocalRoot { get; }
-    public Task<byte[]> ReadCompletionAsync(string batch, CancellationToken token) => rc.ReadCompletionAsync(batch, token);
     public Task<byte[]> ReadBaseCompletionAsync(string batch, CancellationToken token) =>
-        rc.ReadCompletionAsync(batch, token, atBaseFolder: true);
+        rc.ReadCompletionAsync(batch, token);
 
     public Task<RcCapabilities> ProbeAsync(CancellationToken token) => rc.ProbeAsync(token);
     public Task<IReadOnlyList<RcItem>> ListAsync(string directory, CancellationToken token) => rc.ListAsync(directory, token);
@@ -39,8 +37,8 @@ internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IDownloadClea
 
     public async Task DeleteFileAsync(RelayCleanupTarget target, CancellationToken token)
     {
-        if (trash is null || target.Scope != Scope || !target.CompletionMarker ||
-            !BatchCompletion.IsBatchId(target.BatchId) || BatchCompletion.IsReservedPath(target.RelativePath))
+        if (trash is null || target.Scope != Scope || target.BaseFolderMarker is null ||
+            !BatchCompletion.IsBatchId(target.BatchId))
             throw new CleanupWriteRejectedException();
         DownloadBatchPlanner.ValidateDestinationPath(target.RelativePath);
         var segments = target.RelativePath.Split('/');
@@ -88,28 +86,21 @@ internal sealed class RcloneDownloadRelay : IDownloadStagingRelay, IDownloadClea
         try
         {
             var entries = await ListPublicationAsync(intent.BatchId, true, token);
-            if (intent.BaseFolderId is { } baseFolderId)
-            {
-                var roots = await ListPublicationAsync("", false, token);
-                if (entries.Any(item => !item.IsDir || item.ID == target.ObjectId || BatchCompletion.IsReservedPath(item.Path)) ||
-                    DownloadRelayCleanup.FindBaseMarker(roots, target) is null ||
-                    !DownloadRelayCleanup.IsSameBatch(roots, target, target.BatchId) ||
-                    !await VerifyBatchParentAsync(intent, token))
-                    throw new CleanupWriteRejectedException();
-                await TrashAsync(target.ObjectId, baseFolderId, target.RelativePath, token, intent.Marker.Sha256);
-                return;
-            }
-            if (entries.Count(item => !item.IsDir) != 1 ||
-                BatchCompletion.FindMarker(entries)?.ID != target.ObjectId ||
-                entries.Count(item => item.ID == target.ObjectId) != 1 ||
-                !DownloadRelayCleanup.IsSameBatch(await ListPublicationAsync("", false, token), target, target.BatchId))
+            if (intent.BaseFolderId is not { } baseFolderId)
                 throw new CleanupWriteRejectedException();
+
+            var roots = await ListPublicationAsync("", false, token);
+            if (entries.Any(item => !item.IsDir || item.ID == target.ObjectId) ||
+                DownloadRelayCleanup.FindBaseMarker(roots, target) is null ||
+                !DownloadRelayCleanup.IsSameBatch(roots, target, target.BatchId) ||
+                !await VerifyBatchParentAsync(intent, token))
+                throw new CleanupWriteRejectedException();
+            await TrashAsync(target.ObjectId, baseFolderId, target.RelativePath, token, intent.Marker.Sha256);
         }
         catch (RcException ex) when (ex.Failure != RcFailure.OutcomeUnknown)
         {
             throw new CleanupWriteRejectedException();
         }
-        await TrashAsync(target.ObjectId, target.DirectoryId, BatchCompletion.Name, token, intent.Marker.Sha256);
     }
 
     public Task<bool> VerifyBatchParentAsync(CompletionCleanupIntent intent, CancellationToken token) =>

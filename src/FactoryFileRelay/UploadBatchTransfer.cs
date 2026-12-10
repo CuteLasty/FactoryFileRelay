@@ -22,12 +22,9 @@ internal sealed class UploadBatchTransfer(WorkStore store, IUploadTransferRelay 
             !string.Equals(task.DriveFolder, batch.DriveFolder, StringComparison.Ordinal) ||
             relay.Scope != batch.DriveFolder || relay.SourceRoot != batch.SourceRoot)
             throw new InvalidOperationException("Upload batch no longer matches the task directories.");
-        if (batch.Members.Any(BatchCompletion.IsReservedPath))
-            throw new InvalidDataException("Saved upload batch uses the reserved root completion filename.");
 
         var roots = await relay.ListPublicationAsync("", false, token);
-        var relevant = roots.Where(item => item.Path.Equals(batchId, StringComparison.OrdinalIgnoreCase) ||
-            item.Path.Equals(batchId + "_done", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var relevant = roots.Where(item => item.Path.Equals(batchId, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (relevant.Length > 1 || relevant.Any(item => !item.IsDir || item.Path != batchId))
             return Failed(UploadTransferStatus.RemoteConflict);
         var originalExists = relevant.Length == 1;

@@ -29,7 +29,7 @@ internal static class DownloadOnceCommand
             {
                 using var relay = new RcloneDownloadRelay(new Uri(args[1]), Environment.GetEnvironmentVariable("FFR_RC_USER") ?? "",
                     Environment.GetEnvironmentVariable("FFR_RC_PASSWORD") ?? "", args[2], destination);
-                return new DownloadCycle(store, relay, baseFolderManifest: true)
+                return new DownloadCycle(store, relay)
                     .RunAsync(args[3], policy, CancellationToken.None).GetAwaiter().GetResult();
             });
         }
@@ -71,13 +71,13 @@ internal static class DownloadOnceCommand
                     var store = connection is null ? state.Store : new WorkStore(connection);
                     using var relay = new RcloneDownloadRelay(endpoint, user, password, task.DriveFolder, task.DestinationRoot,
                         trash: trash);
-                    var received = await new DownloadCycle(store, relay, config.DiscoveryRetry, watchClock, baseFolderManifest: true)
+                    var received = await new DownloadCycle(store, relay, config.DiscoveryRetry, watchClock)
                         .RunAsync(task.TaskId, task.CollisionPolicy, taskToken);
                     if (trash is null || received.DiscoveryFailure is not null)
                         return received;
-                    var cleaned = await new DownloadCleanupCycle(store, relay, task.BaseFolderId).RunAsync(task.TaskId, finalize: true, taskToken);
+                    var cleaned = await new DownloadCleanupCycle(store, relay, task.BaseFolderId!).RunAsync(task.TaskId, finalize: true, taskToken);
                     return received with { Cleanup = cleaned,
-                        AwaitingCleanup = DownloadCycle.PendingCleanup(store, task.TaskId, relay.Scope, baseFolderManifest: true) };
+                        AwaitingCleanup = DownloadCycle.PendingCleanup(store, task.TaskId, relay.Scope) };
                 }, roundToken, log, watchClock);
 
                 if (watchClock is null)
